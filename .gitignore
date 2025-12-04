@@ -1,0 +1,56 @@
+# ============================
+# Node / General
+# ============================
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+package-lock.json
+.pnpm-debug.log
+
+# Logs
+logs/
+*.log
+*.log.*
+debug.log
+
+# Environment Variables
+.env
+.env.local
+.env.development
+.env.production
+.env.test
+
+# Ignore example only? (optional)
+# .env.example  # uncomment if you want to ignore example too
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# ============================
+# Next.js
+# ============================
+.next/
+out/
+
+# Vercel
+.vercel/
+
+# Build Output
+dist/
+build/
+
+# ============================
+# Server-side Node
+# ============================
+server/node_modules/
+server/dist/
+server/build/
+
+# ============================
+# VS Code
+# ============================
+.vscode/
+.history/
