@@ -1,6 +1,12 @@
 const express = require('express');
 const http = require('http');
+const cors = require('cors');
 const socketIo = require('socket.io');
+require('dotenv').config();
+
+
+const sequelize = require('./config/database');
+const authRoutes = require('./routes/authRoutes');
 
 const app = express();
 const server = http.createServer(app);
@@ -14,6 +20,20 @@ const io = socketIo(server, {
 });
 // Serve static files
 // app.use(express.static('public'));
+app.use(express.json());
+app.use(cors());
+
+app.use('/api/auth', authRoutes);
+
+
+sequelize.sync({ alter: true })
+  .then(() => console.log('Database synced'))
+  .catch(err => console.error('Database sync error:', err));
+
+const PORT = process.env.PORT || 3001;
+server.listen(PORT, () => {
+  console.log(`Socket.IO server running on http://localhost:${PORT}`);
+});
 
 // Store connected users
 const users = new Map();
@@ -55,9 +75,4 @@ io.on('connection', (socket) => {
     }
     console.log('User disconnected:', socket.id);
   });
-});
-
-const PORT = process.env.PORT || 3001;
-server.listen(PORT, () => {
-  console.log(`Socket.IO server running on http://localhost:${PORT}`);
 });
