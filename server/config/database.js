@@ -1,7 +1,9 @@
-const { Sequelize } = require('sequelize');
-require('dotenv').config();
+import { Sequelize } from 'sequelize'; // ✅ named import { Sequelize }
+import dotenv from 'dotenv';
 
-const sequelize = new Sequelize(
+dotenv.config(); // ✅ must call this before using process.env
+
+const sequelize = new Sequelize( // ✅ removed export const — export at bottom
   process.env.DB_NAME || 'chat_db',
   process.env.DB_USER || 'root',
   process.env.DB_PASSWORD || '',
@@ -30,4 +32,4 @@ const testConnection = async () => {
 
 testConnection();
 
-module.exports = sequelize;
+export default sequelize; 

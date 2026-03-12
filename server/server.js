@@ -1,18 +1,18 @@
-const express = require('express');
-const http = require('http');
-const cors = require('cors');
-const socketIo = require('socket.io');
-require('dotenv').config();
+import express from 'express';
+import http from 'http';
+import cors from 'cors';
+import {Server } from 'socket.io';
+import dotenv from 'dotenv';
+dotenv.config(); 
 
-
-const sequelize = require('./config/database');
-const authRoutes = require('./routes/authRoutes');
+import sequelize from './config/database.js';
+import authRoutes from './routes/authRoutes.js';
 
 const app = express();
 const server = http.createServer(app);
 // const io = socketIo(server);//when server/client same app
 // Configure CORS for Next.js //when server/client app
-const io = socketIo(server, {
+const io =new Server(server, {
   cors: {
     origin: "http://localhost:3000", // Next.js app URL
     methods: ["GET", "POST"]
@@ -26,11 +26,11 @@ app.use(cors());
 app.use('/api/auth', authRoutes);
 
 
-sequelize.sync({ alter: true })
+sequelize.sync({ alter: false })
   .then(() => console.log('Database synced'))
   .catch(err => console.error('Database sync error:', err));
 
-const PORT = process.env.PORT || 3001;
+const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {
   console.log(`Socket.IO server running on http://localhost:${PORT}`);
 });

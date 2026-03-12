@@ -1,6 +1,6 @@
-const Joi = require('joi');
+import Joi from 'joi'
 
-const registerSchema = Joi.object({
+export const registerSchema = Joi.object({
   username: Joi.string()
     .min(3)
     .max(50)
@@ -31,4 +31,3 @@ const registerSchema = Joi.object({
     })
 });
 
-module.exports = registerSchema;

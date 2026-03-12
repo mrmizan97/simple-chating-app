@@ -1,10 +1,16 @@
-const express = require('express');
+import express from 'express';
 const router = express.Router();
-const authController = require('../controllers/authController');
-const validateRequest = require('../middlewares/validateRequest');
-const registerSchema = require('../requests/register.request');
+import { register, login, profile, logout, validate, refresh } from '../controllers/authController.js'; // ✅ .js extension
 
-router.post('/register',validateRequest(registerSchema), authController.register);
-router.post('/login', authController.login);
+import validateRequest from '../middlewares/validateRequest.js';
+import { registerSchema } from '../requests/register.request.js';
+import { authMiddleware } from '../middlewares/authMiddleware.js';
 
-module.exports = router;
+router.post('/register', validateRequest(registerSchema), register);
+router.post('/login', login);
+router.get('/profile', authMiddleware, profile);
+router.get('/validate', authMiddleware, validate);
+router.post('/refresh', refresh);
+router.post('/logout', authMiddleware, logout);
+
+export default router;
