@@ -1,4 +1,4 @@
-import { verifyRefreshToken } from '../services/authService.js';
+import { generateToken, verifyRefreshToken } from '../services/authService.js';
 import { checkUserExists, createUser, authenticateUser, deactivateUser, getUserById } from '../services/authService.js';
 import { errorResponse, successResponse, validateResponse } from '../utils/response.js';
 import { addRefreshToBlacklist, addToBlacklist, isRefreshBlacklisted } from '../utils/tokenBlacklist.js';
@@ -34,9 +34,9 @@ export const login = async (req, res) => {
             return errorResponse(res, 'Email and password are required', 400);
         }
 
-const { token, refreshToken, user } = await authenticateUser(email, password);
+        const { token, refreshToken, user } = await authenticateUser(email, password);
 
-        return successResponse(res, 'Login successful', { token,refreshToken, user });
+        return successResponse(res, 'Login successful', { token, refreshToken, user });
 
     } catch (error) {
         const status = error.status ?? 500;
@@ -53,24 +53,18 @@ export const validate = async (req, res) => {
 // ─── Refresh — issue new access token ────────────────────────────────────────
 export const refresh = async (req, res) => {
     try {
-        const { token } = req.body;
+        const { refreshToken } = req.body; // ✅ renamed from "token"
 
-        if (!token) {
+        if (!refreshToken) {
             return errorResponse(res, 'Refresh token required', 400);
         }
 
-        // Check if refresh token is blacklisted
-        if (isRefreshBlacklisted(token)) {
+        if (isRefreshBlacklisted(refreshToken)) {
             return errorResponse(res, 'Refresh token is invalid, please login again', 401);
         }
 
-        // Verify refresh token
-        const decoded = verifyRefreshToken(token);
-
-        // Get user
+        const decoded = verifyRefreshToken(refreshToken);
         const user = await getUserById(decoded.id);
-
-        // Generate new access token
         const newToken = generateToken(user);
 
         return successResponse(res, 'Token refreshed', { token: newToken });
