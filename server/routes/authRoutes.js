@@ -5,6 +5,7 @@ import { register, login, profile, logout, validate, refresh } from '../controll
 import validateRequest from '../middlewares/validateRequest.js';
 import { registerSchema } from '../requests/register.request.js';
 import { authMiddleware } from '../middlewares/authMiddleware.js';
+import groupController from '../controllers/groupController.js';
 
 router.post('/register', validateRequest(registerSchema), register);
 router.post('/login', login);
@@ -17,11 +18,11 @@ router.post('/logout', authMiddleware, logout);
 router.use(authMiddleware);
  
 // ─── Group Routes ─────────────────────────────────────────────────────────────
-router.post('/groups',                              create);           // create group
-router.get('/groups',                               myGroups);         // get my groups
-router.get('/groups/:id',                           show);             // get group details
-router.post('/groups/:id/members',                  addGroupMember);   // add member
-router.delete('/groups/:id/members/:userId',        removeGroupMember);// remove member
+router.post('/groups',groupController.create); 
+router.get('/groups',groupController. myGroups);  
+router.get('/groups/:id', groupController.show);
+router.post('/groups/:id/members',groupController.addGroupMember);  
+router.delete('/groups/:id/members/:userId', groupController.removeGroupMember);
  
 // ─── Message Routes ───────────────────────────────────────────────────────────
 router.post('/groups/:groupId/messages',            sendToGroup);      // send to group
