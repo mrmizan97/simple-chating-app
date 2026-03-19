@@ -1,24 +1,19 @@
-import {
-    sendGroupMessage,
-    sendDirectMessage,
-    getGroupMessages,
-    getDirectMessages,
-} from '../services/messageService.js';
-import { errorResponse, successResponse } from '../utils/response.js';
+import { Message } from '../models/Message.js';
+import { User } from '../models/User.js';
+import { Op } from 'sequelize';
+import groupService from '../services/groupService.js';
+import messageService from '../services/messageService.js';
 
-// ─── Send Group Message ───────────────────────────────────────────────────────
-export const sendToGroup = async (req, res) => {
+export class MessageService {
+
+    // ─── Send Group Message ───────────────────────────────────────────────────
+   sendMessage = async (req, res) => {
     try {
-        const { content } = req.body;
-        const groupId = req.params.groupId;
-
-        if (!content) {
-            return errorResponse(res, 'Message content is required', 400);
-        }
-
-        const message = await sendGroupMessage({
+        const { content, groupId, receiverId } = req.body;
+        const message = await messageService.sendMessage({
             senderId: req.user.id,
-            groupId,
+            groupId:    groupId    ?? null,
+            receiverId: receiverId ?? null,
             content,
         });
 
@@ -26,74 +21,114 @@ export const sendToGroup = async (req, res) => {
 
     } catch (error) {
         const status = error.status ?? 500;
-        console.error('Send group message error:', error);
         return errorResponse(res, error.message || 'Failed to send message', status);
     }
 };
 
-// ─── Send Direct Message ──────────────────────────────────────────────────────
-export const sendToUser = async (req, res) => {
-    try {
-        const { content } = req.body;
-        const receiverId = req.params.userId;
-
-        if (!content) {
-            return errorResponse(res, 'Message content is required', 400);
+    // ─── Send Direct Message ──────────────────────────────────────────────────
+    async sendDirectMessage({ senderId, receiverId, content }) {
+        if (senderId === receiverId) {
+            const err = new Error('Cannot send message to yourself');
+            err.status = 400;
+            throw err;
         }
 
-        const message = await sendDirectMessage({
-            senderId: req.user.id,
+        const receiver = await User.findByPk(receiverId);
+        if (!receiver) {
+            const err = new Error('Receiver not found');
+            err.status = 404;
+            throw err;
+        }
+
+        const message = await Message.create({
+            senderId,
             receiverId,
             content,
+            type: 'direct',
         });
 
-        return successResponse(res, 'Message sent successfully', { message }, 201);
-
-    } catch (error) {
-        const status = error.status ?? 500;
-        console.error('Send direct message error:', error);
-        return errorResponse(res, error.message || 'Failed to send message', status);
+        return this.getMessageById(message.id);
     }
-};
 
-// ─── Get Group Messages ───────────────────────────────────────────────────────
-export const groupMessages = async (req, res) => {
-    try {
-        const { page, limit } = req.query;
+    // ─── Get Message By Id ────────────────────────────────────────────────────
+    async getMessageById(messageId) {
+        return Message.findOne({
+            where: { id: messageId },
+            include: [
+                { model: User, as: 'sender',   attributes: ['id', 'username'] },
+                { model: User, as: 'receiver', attributes: ['id', 'username'] },
+            ],
+        });
+    }
 
-        const result = await getGroupMessages({
-            groupId: req.params.groupId,
-            senderId: req.user.id,
-            page: parseInt(page) || 1,
-            limit: parseInt(limit) || 20,
+    // ─── Get Group Messages ───────────────────────────────────────────────────
+    async getGroupMessages({ groupId, senderId, page = 1, limit = 20 }) {
+        const memberCheck = await GroupService.isMember(groupId, senderId);
+        if (!memberCheck) {
+            const err = new Error('You are not a member of this group');
+            err.status = 403;
+            throw err;
+        }
+
+        const offset = (page - 1) * limit;
+
+        const { count, rows } = await Message.findAndCountAll({
+            where: { groupId, type: 'group' },
+            include: [
+                { model: User, as: 'sender', attributes: ['id', 'username'] },
+            ],
+            order: [['createdAt', 'DESC']],
+            limit,
+            offset,
         });
 
-        return successResponse(res, 'Messages fetched successfully', result);
-
-    } catch (error) {
-        const status = error.status ?? 500;
-        console.error('Get group messages error:', error);
-        return errorResponse(res, error.message || 'Failed to fetch messages', status);
+        return {
+            messages:   rows.reverse(),
+            total:      count,
+            page,
+            totalPages: Math.ceil(count / limit),
+        };
     }
-};
 
-// ─── Get Direct Messages ──────────────────────────────────────────────────────
-export const directMessages = async (req, res) => {
-    try {
-        const { page, limit } = req.query;
+    // ─── Get Direct Messages ──────────────────────────────────────────────────
+    async getDirectMessages({ senderId, receiverId, page = 1, limit = 20 }) {
+        const offset = (page - 1) * limit;
 
-        const result = await getDirectMessages({
-            senderId: req.user.id,
-            receiverId: req.params.userId,
-            page: parseInt(page) || 1,
-            limit: parseInt(limit) || 20,
+        const { count, rows } = await Message.findAndCountAll({
+            where: {
+                type: 'direct',
+                [Op.or]: [
+                    { senderId, receiverId },
+                    { senderId: receiverId, receiverId: senderId },
+                ],
+            },
+            include: [
+                { model: User, as: 'sender',   attributes: ['id', 'username'] },
+                { model: User, as: 'receiver', attributes: ['id', 'username'] },
+            ],
+            order: [['createdAt', 'DESC']],
+            limit,
+            offset,
         });
 
-        return successResponse(res, 'Messages fetched successfully', result);
+        await Message.update(
+            { isRead: true },
+            {
+                where: {
+                    senderId:   receiverId,
+                    receiverId: senderId,
+                    isRead:     false,
+                },
+            }
+        );
 
-    } catch (error) {
-        const status = error.status ?? 500;
-        console.error('Get direct messages error:', error);
-        return errorResponse(res, error.message || 'Failed to fetch messages', status);
+        return {
+            messages:   rows.reverse(),
+            total:      count,
+            page,
+            totalPages: Math.ceil(count / limit),
+        };
     }
-};
+}
+
+export default new MessageService();

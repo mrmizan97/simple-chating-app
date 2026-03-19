@@ -11,13 +11,6 @@ router.post('/login',validate(loginSchema), authController.login);
 router.get('/profile', authenticate, authController.profile);
 router.get('/validate', authenticate, authController.validate);
 router.post('/refresh', authController.refresh);
-router.post('/logout', authenticate, authController.logout);
-
- 
-// ─── Message Routes ───────────────────────────────────────────────────────────
-// router.post('/groups/:groupId/messages',            sendToGroup);      
-// router.get('/groups/:groupId/messages',             groupMessages);    
-// router.post('/messages/:userId',                    sendToUser);       
-// router.get('/messages/:userId',                     directMessages);   
+router.post('/logout', authenticate, authController.logout);  
 
 export default router;

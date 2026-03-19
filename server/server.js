@@ -8,6 +8,7 @@ dotenv.config();
 import sequelize from './config/database.js';
 import authRoutes from './routes/authRoutes.js';
 import groupRoutes from './routes/groupRoutes.js';
+import messageRoutes from './routes/messageRoutes.js';
 
 const app = express();
 const server = http.createServer(app);
@@ -26,6 +27,7 @@ app.use(cors());
 
 app.use('/api/auth', authRoutes);
 app.use('/api/auth', groupRoutes);
+app.use('/api/auth', messageRoutes);
 
 
 sequelize.sync({ alter: false })

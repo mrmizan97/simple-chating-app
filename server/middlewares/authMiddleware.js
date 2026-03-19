@@ -29,7 +29,7 @@ export const authenticate = (req, res, next) => {
         if (error.name === 'TokenExpiredError') {
             return errorResponse(res, 'Token expired', 401);
         }
-        
+
         console.log('error', error)
         return errorResponse(res, 'Invalid token', 401);
 
