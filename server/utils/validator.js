@@ -1,6 +1,6 @@
-import { validateResponse } from '../utils/response.js'; // ✅ added .js
+import { validateResponse } from './response.js'; 
 
-const validateRequest = (schema) => { // ✅ removed module.exports
+const validate = (schema) => { 
     return (req, res, next) => {
         const { error, value } = schema.validate(req.body, {
             abortEarly: false,
@@ -18,4 +18,4 @@ const validateRequest = (schema) => { // ✅ removed module.exports
     };
 };
 
-export default validateRequest; 
+export default validate; 
