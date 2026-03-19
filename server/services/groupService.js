@@ -69,14 +69,26 @@ class GroupService {
     };
 
     // ─── Add Member ───────────────────────────────────────────────────────────
-    addMember = async (groupId, userId) => {
-        const exists = await GroupMember.findOne({ where: { groupId, userId } });
-        if (exists) {
-            const err = new Error('User is already a member');
+    addMember = async (groupId, userIds) => {
+        const results = { added: [], alreadyExists: [] };
+
+        for (const userId of userIds) {
+            const exists = await GroupMember.findOne({ where: { groupId, userId } });
+            if (exists) {
+                results.alreadyExists.push(userId);
+                continue;
+            }
+            await GroupMember.create({ groupId, userId, role: 'member' });
+            results.added.push(userId);
+        }
+
+        if (results.added.length === 0) {
+            const err = new Error('All users are already members');
             err.status = 409;
             throw err;
         }
-        return GroupMember.create({ groupId, userId, role: 'member' });
+
+        return results;
     };
 
     // ─── Remove Member ────────────────────────────────────────────────────────

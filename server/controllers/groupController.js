@@ -8,9 +8,9 @@ class GroupController {
         try {
             const { name, description, memberIds } = req.body;
 
-            if (!name) {
-                return errorResponse(res, 'Group name is required', 400);
-            }
+            // if (!name) {
+            //     return errorResponse(res, 'Group name is required', 400);
+            // }
 
             const group = await groupService.createGroup({
                 name,
@@ -52,8 +52,8 @@ class GroupController {
     // ─── Add Member ───────────────────────────────────────────────────────────
     addGroupMember = async (req, res) => {
         try {
-            const { userId } = req.body;
-            await groupService.addMember(req.params.id, userId);
+            const { userIds } = req.body;
+            await groupService.addMember(req.params.id, userIds);
             return successResponse(res, 'Member added successfully');
         } catch (error) {
             const status = error.status ?? 500;

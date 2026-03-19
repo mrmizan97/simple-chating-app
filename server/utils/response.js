@@ -11,11 +11,11 @@ export const errorResponse = (res, message = null, code = 400) => {
 /**
  * Validation error response
  */
-export const validateResponse = (res, data = {}, code = 422) => {
+export const validateResponse = (res, errors = {}, code = 422) => {
   return res.status(code).json({
     status: false,
     message: 'Validation error.',
-    ...data
+    errors
   });
 };
 
