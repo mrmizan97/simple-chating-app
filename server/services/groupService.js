@@ -50,21 +50,23 @@ class GroupService {
 
     // ─── Get User's Groups ────────────────────────────────────────────────────
     getUserGroups = async (userId) => {
+        const memberships = await GroupMember.findAll({
+            where: { userId },
+            attributes: ['groupId'],
+        });
+        const groupIds = memberships.map((m) => m.groupId);
+        if (groupIds.length === 0) return [];
+
         return Group.findAll({
+            where: { id: groupIds },
             include: [
-                {
-                    model: User,
-                    as: 'members',
-                    where: { id: userId },
-                    attributes: [],
-                    through: { attributes: [] },
-                },
                 {
                     model: User,
                     as: 'creator',
                     attributes: ['id', 'username'],
                 },
             ],
+            order: [['createdAt', 'DESC']],
         });
     };
 

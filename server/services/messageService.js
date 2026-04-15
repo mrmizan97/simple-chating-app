@@ -137,6 +137,7 @@ export class MessageService {
                     receiverId: senderId,
                     isRead: false,
                 },
+                validate: false,
             }
         );
 

@@ -10,6 +10,7 @@ import sequelize from './config/database.js';
 import authRoutes from './routes/authRoutes.js';
 import groupRoutes from './routes/groupRoutes.js';
 import messageRoutes from './routes/messageRoutes.js';
+import groupService from './services/groupService.js';
 
 const app = express();
 const server = http.createServer(app);
@@ -57,9 +58,17 @@ server.listen(PORT, () => {
 const users = new Map();
 
 // Handle socket connections
-io.on('connection', (socket) => {
+io.on('connection', async (socket) => {
   console.log('New user connected:', socket.id);
   socket.join(`user_${socket.user.id}`);
+
+  // Join all group rooms the user belongs to so they receive group broadcasts
+  try {
+    const myGroups = await groupService.getUserGroups(socket.user.id);
+    for (const g of myGroups) socket.join(`group_${g.id}`);
+  } catch (err) {
+    console.error('Failed to join group rooms:', err.message);
+  }
 
   // Handle user joining
   socket.on('join', (username) => {

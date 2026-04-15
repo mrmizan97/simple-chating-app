@@ -14,6 +14,7 @@ export default function ChatApp() {
   const [me, setMe] = useState(null);
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
+  const [hydrated, setHydrated] = useState(false);
 
   // ─── Chat ───────────────────────────────────────────────────────────────
   const [tab, setTab] = useState('users'); // 'users' | 'groups'
@@ -23,6 +24,16 @@ export default function ChatApp() {
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState('');
   const [onlineIds, setOnlineIds] = useState(new Set());
+
+  // ─── Group panels ──────────────────────────────────────────────────────
+  const [groupDetails, setGroupDetails] = useState(null); // { id, name, members: [...] }
+  const [showMembers, setShowMembers] = useState(false);
+  const [showAddMember, setShowAddMember] = useState(false);
+  const [addMemberSelection, setAddMemberSelection] = useState([]);
+  const [showCreateGroup, setShowCreateGroup] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupDesc, setNewGroupDesc] = useState('');
+  const [newGroupMembers, setNewGroupMembers] = useState([]);
 
   const socketRef = useRef(null);
   const messagesEndRef = useRef(null);
@@ -36,14 +47,16 @@ export default function ChatApp() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const saved = localStorage.getItem('chat_auth');
-    if (!saved) return;
-    try {
-      const { token: t, user } = JSON.parse(saved);
-      if (t && user) {
-        setToken(t);
-        setMe(user);
-      }
-    } catch {}
+    if (saved) {
+      try {
+        const { token: t, user } = JSON.parse(saved);
+        if (t && user) {
+          setToken(t);
+          setMe(user);
+        }
+      } catch {}
+    }
+    setHydrated(true);
   }, []);
 
   // ─── Socket ─────────────────────────────────────────────────────────────
@@ -78,21 +91,35 @@ export default function ChatApp() {
     };
   }, [token]);
 
-  // ─── Load users + groups when authed ────────────────────────────────────
+  // ─── Fetchers ───────────────────────────────────────────────────────────
+  const fetchUsers = useCallback(async () => {
+    if (!token) return;
+    try {
+      const r = await fetch(`${API_URL}/api/auth/users`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const d = await r.json();
+      if (d.status) setUsers(d.users || []);
+    } catch {}
+  }, [token]);
+
+  const fetchGroups = useCallback(async () => {
+    if (!token) return;
+    try {
+      const r = await fetch(`${API_URL}/api/auth/groups`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const d = await r.json();
+      if (d.status) setGroups(d.groups || []);
+    } catch {}
+  }, [token]);
+
+  // Initial load after auth
   useEffect(() => {
     if (!token) return;
-    const headers = { Authorization: `Bearer ${token}` };
-
-    fetch(`${API_URL}/api/auth/users`, { headers })
-      .then((r) => r.json())
-      .then((d) => d.status && setUsers(d.users || []))
-      .catch(() => {});
-
-    fetch(`${API_URL}/api/auth/groups`, { headers })
-      .then((r) => r.json())
-      .then((d) => d.status && setGroups(d.groups || []))
-      .catch(() => {});
-  }, [token]);
+    fetchUsers();
+    fetchGroups();
+  }, [token, fetchUsers, fetchGroups]);
 
   // ─── Load history on active change ──────────────────────────────────────
   useEffect(() => {
@@ -210,6 +237,109 @@ export default function ChatApp() {
     }
   };
 
+  // ─── Group actions ──────────────────────────────────────────────────────
+  const loadGroupDetails = useCallback(
+    async (groupId) => {
+      if (!token) return;
+      try {
+        const r = await fetch(`${API_URL}/api/auth/groups/${groupId}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const d = await r.json();
+        if (d.status) setGroupDetails(d.group);
+      } catch {}
+    },
+    [token]
+  );
+
+  // Reset group details when switching conversation; do NOT auto-fetch
+  useEffect(() => {
+    setGroupDetails(null);
+    setShowMembers(false);
+    setShowAddMember(false);
+  }, [active]);
+
+  const addMembers = async () => {
+    if (!active || active.kind !== 'group' || addMemberSelection.length === 0) return;
+    try {
+      const r = await fetch(`${API_URL}/api/auth/groups/${active.id}/members`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ userIds: addMemberSelection }),
+      });
+      const d = await r.json();
+      if (d.status) {
+        setAddMemberSelection([]);
+        setShowAddMember(false);
+        loadGroupDetails(active.id);
+      } else {
+        alert(d.message || 'Failed to add members');
+      }
+    } catch {
+      alert('Network error');
+    }
+  };
+
+  const createGroup = async () => {
+    if (!newGroupName.trim()) return;
+    try {
+      const r = await fetch(`${API_URL}/api/auth/groups`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          name: newGroupName.trim(),
+          description: newGroupDesc.trim(),
+          memberIds: newGroupMembers,
+        }),
+      });
+      const d = await r.json();
+      if (d.status) {
+        setGroups((prev) => [...prev, d.group]);
+        setShowCreateGroup(false);
+        setNewGroupName('');
+        setNewGroupDesc('');
+        setNewGroupMembers([]);
+        // Reconnect socket so new group room is joined
+        if (socketRef.current) {
+          socketRef.current.disconnect();
+          const socket = io(API_URL, { auth: { token } });
+          socketRef.current = socket;
+          socket.on('direct_message', (msg) => {
+            const a = activeRef.current;
+            if (a?.kind === 'user' && (msg.senderId === a.id || msg.receiverId === a.id)) {
+              setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+            }
+          });
+          socket.on('group_message', (msg) => {
+            const a = activeRef.current;
+            if (a?.kind === 'group' && msg.groupId === a.id) {
+              setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+            }
+          });
+        }
+      } else {
+        alert(d.message || 'Failed to create group');
+      }
+    } catch {
+      alert('Network error');
+    }
+  };
+
+  // ─── Render: splash while hydrating from localStorage ──────────────────
+  if (!hydrated) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-blue-500 via-purple-500 to-pink-500 flex items-center justify-center">
+        <div className="w-12 h-12 border-4 border-white/30 border-t-white rounded-full animate-spin" />
+      </div>
+    );
+  }
+
   // ─── Render: Auth screen ────────────────────────────────────────────────
   if (!token || !me) {
     return (
@@ -314,6 +444,7 @@ export default function ChatApp() {
             onClick={() => {
               setTab('users');
               setActive(null);
+              fetchUsers();
             }}
             className={`flex-1 py-3 text-sm font-medium transition ${
               tab === 'users'
@@ -327,6 +458,7 @@ export default function ChatApp() {
             onClick={() => {
               setTab('groups');
               setActive(null);
+              fetchGroups();
             }}
             className={`flex-1 py-3 text-sm font-medium transition ${
               tab === 'groups'
@@ -337,6 +469,18 @@ export default function ChatApp() {
             Groups ({groups.length})
           </button>
         </div>
+
+        {/* New group button */}
+        {tab === 'groups' && (
+          <div className="px-4 py-2 border-b border-gray-200">
+            <button
+              onClick={() => setShowCreateGroup(true)}
+              className="w-full py-2 bg-gradient-to-r from-green-500 to-teal-600 text-white rounded-lg font-medium text-sm hover:shadow"
+            >
+              + New Group
+            </button>
+          </div>
+        )}
 
         {/* List */}
         <div className="flex-1 overflow-y-auto">
@@ -422,13 +566,67 @@ export default function ChatApp() {
               >
                 {active.name?.[0]?.toUpperCase()}
               </div>
-              <div>
+              <div className="flex-1">
                 <h2 className="font-semibold text-gray-800">{active.name}</h2>
                 <p className="text-xs text-gray-500">
-                  {active.kind === 'user' ? 'Direct message' : 'Group chat'}
+                  {active.kind === 'user'
+                    ? 'Direct message'
+                    : groupDetails?.members
+                    ? `${groupDetails.members.length} members`
+                    : 'Group chat'}
                 </p>
               </div>
+              {active.kind === 'group' && (
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => {
+                      const next = !showMembers;
+                      setShowMembers(next);
+                      if (next && !groupDetails) loadGroupDetails(active.id);
+                    }}
+                    className="px-3 py-1.5 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg"
+                  >
+                    Members
+                  </button>
+                  <button
+                    onClick={() => {
+                      setAddMemberSelection([]);
+                      setShowAddMember(true);
+                      fetchUsers();
+                      loadGroupDetails(active.id);
+                    }}
+                    className="px-3 py-1.5 text-sm font-medium text-white bg-gradient-to-r from-blue-500 to-purple-600 rounded-lg"
+                  >
+                    + Add
+                  </button>
+                </div>
+              )}
             </header>
+
+            {/* Members panel */}
+            {active.kind === 'group' && showMembers && groupDetails && (
+              <div className="bg-white border-b border-gray-200 px-6 py-3">
+                <div className="text-xs font-semibold text-gray-500 uppercase mb-2">
+                  Members
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {(groupDetails.members || []).map((m) => (
+                    <div
+                      key={m.id}
+                      className="flex items-center gap-2 bg-gray-100 rounded-full pl-1 pr-3 py-1"
+                    >
+                      <div className="w-6 h-6 bg-gradient-to-br from-purple-400 to-pink-500 rounded-full flex items-center justify-center text-white text-xs font-semibold">
+                        {m.username?.[0]?.toUpperCase()}
+                      </div>
+                      <span className="text-sm text-gray-700">{m.username}</span>
+                      {m.id === groupDetails.createdBy && (
+                        <span className="text-[10px] text-blue-600 font-medium">admin</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Messages */}
             <div className="flex-1 overflow-y-auto px-6 py-4 space-y-3 bg-gray-50">
@@ -505,6 +703,149 @@ export default function ChatApp() {
           </>
         )}
       </main>
+
+      {/* ─── Add Member Modal ─────────────────────────────────────────── */}
+      {showAddMember && active?.kind === 'group' && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[80vh] flex flex-col">
+            <div className="px-6 py-4 border-b border-gray-200">
+              <h3 className="font-semibold text-gray-800">Add Members to {active.name}</h3>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-2">
+              {users
+                .filter(
+                  (u) => !(groupDetails?.members || []).some((m) => m.id === u.id)
+                )
+                .map((u) => {
+                  const checked = addMemberSelection.includes(u.id);
+                  return (
+                    <label
+                      key={u.id}
+                      className="flex items-center gap-3 p-2 hover:bg-gray-50 rounded-lg cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          setAddMemberSelection((prev) =>
+                            e.target.checked
+                              ? [...prev, u.id]
+                              : prev.filter((id) => id !== u.id)
+                          );
+                        }}
+                      />
+                      <div className="w-8 h-8 bg-gradient-to-br from-purple-400 to-pink-500 rounded-full flex items-center justify-center text-white text-xs font-semibold">
+                        {u.username[0]?.toUpperCase()}
+                      </div>
+                      <span className="text-sm text-gray-800">{u.username}</span>
+                    </label>
+                  );
+                })}
+              {users.filter(
+                (u) => !(groupDetails?.members || []).some((m) => m.id === u.id)
+              ).length === 0 && (
+                <p className="text-sm text-gray-500 text-center py-4">
+                  All users are already members
+                </p>
+              )}
+            </div>
+            <div className="px-6 py-4 border-t border-gray-200 flex gap-2 justify-end">
+              <button
+                onClick={() => setShowAddMember(false)}
+                className="px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 rounded-lg"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={addMembers}
+                disabled={addMemberSelection.length === 0}
+                className="px-4 py-2 text-sm text-white bg-gradient-to-r from-blue-500 to-purple-600 rounded-lg disabled:opacity-50"
+              >
+                Add ({addMemberSelection.length})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ─── Create Group Modal ───────────────────────────────────────── */}
+      {showCreateGroup && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[85vh] flex flex-col">
+            <div className="px-6 py-4 border-b border-gray-200">
+              <h3 className="font-semibold text-gray-800">Create New Group</h3>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              <input
+                type="text"
+                placeholder="Group name"
+                value={newGroupName}
+                onChange={(e) => setNewGroupName(e.target.value)}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none text-gray-800"
+              />
+              <textarea
+                placeholder="Description (optional)"
+                value={newGroupDesc}
+                onChange={(e) => setNewGroupDesc(e.target.value)}
+                rows={2}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none text-gray-800 resize-none"
+              />
+              <div>
+                <p className="text-xs font-semibold text-gray-500 uppercase mb-2">
+                  Select members
+                </p>
+                <div className="space-y-1 max-h-60 overflow-y-auto">
+                  {users.map((u) => {
+                    const checked = newGroupMembers.includes(u.id);
+                    return (
+                      <label
+                        key={u.id}
+                        className="flex items-center gap-3 p-2 hover:bg-gray-50 rounded-lg cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            setNewGroupMembers((prev) =>
+                              e.target.checked
+                                ? [...prev, u.id]
+                                : prev.filter((id) => id !== u.id)
+                            );
+                          }}
+                        />
+                        <div className="w-8 h-8 bg-gradient-to-br from-purple-400 to-pink-500 rounded-full flex items-center justify-center text-white text-xs font-semibold">
+                          {u.username[0]?.toUpperCase()}
+                        </div>
+                        <span className="text-sm text-gray-800">{u.username}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+            <div className="px-6 py-4 border-t border-gray-200 flex gap-2 justify-end">
+              <button
+                onClick={() => {
+                  setShowCreateGroup(false);
+                  setNewGroupName('');
+                  setNewGroupDesc('');
+                  setNewGroupMembers([]);
+                }}
+                className="px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 rounded-lg"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={createGroup}
+                disabled={!newGroupName.trim()}
+                className="px-4 py-2 text-sm text-white bg-gradient-to-r from-green-500 to-teal-600 rounded-lg disabled:opacity-50"
+              >
+                Create
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
