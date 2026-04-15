@@ -19,6 +19,25 @@ class GroupController {
                 createdBy: req.user.id,
             });
 
+            // Force every member's connected sockets to join the new group room
+            // and notify added members (everyone except the creator)
+            const io = req.app.get('io');
+            if (io) {
+                const allMemberIds = [
+                    req.user.id,
+                    ...(memberIds || []).filter((id) => id !== req.user.id),
+                ];
+                for (const uid of allMemberIds) {
+                    io.in(`user_${uid}`).socketsJoin(`group_${group.id}`);
+                }
+                for (const uid of (memberIds || []).filter((id) => id !== req.user.id)) {
+                    io.to(`user_${uid}`).emit('added_to_group', {
+                        group,
+                        addedBy: { id: req.user.id, username: req.user.username },
+                    });
+                }
+            }
+
             return successResponse(res, 'Group created successfully', { group }, 201);
 
         } catch (error) {
@@ -53,7 +72,23 @@ class GroupController {
     addGroupMember = async (req, res) => {
         try {
             const { userIds } = req.body;
-            await groupService.addMember(req.params.id, userIds);
+            const groupId = Number(req.params.id);
+            await groupService.addMember(groupId, userIds);
+
+            // Force newly added members' sockets to join the group room +
+            // notify each of them that they were added
+            const io = req.app.get('io');
+            if (io) {
+                const group = await groupService.getGroupById(groupId);
+                for (const uid of userIds) {
+                    io.in(`user_${uid}`).socketsJoin(`group_${groupId}`);
+                    io.to(`user_${uid}`).emit('added_to_group', {
+                        group,
+                        addedBy: { id: req.user.id, username: req.user.username },
+                    });
+                }
+            }
+
             return successResponse(res, 'Member added successfully');
         } catch (error) {
             const status = error.status ?? 500;

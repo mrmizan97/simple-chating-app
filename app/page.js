@@ -25,6 +25,11 @@ export default function ChatApp() {
   const [draft, setDraft] = useState('');
   const [onlineIds, setOnlineIds] = useState(new Set());
 
+  // ─── Notifications ──────────────────────────────────────────────────────
+  const [unreadUsers, setUnreadUsers] = useState({}); // { [userId]: count }
+  const [unreadGroups, setUnreadGroups] = useState({}); // { [groupId]: count }
+  const [toast, setToast] = useState(null); // { title, body, kind, id }
+
   // ─── Group panels ──────────────────────────────────────────────────────
   const [groupDetails, setGroupDetails] = useState(null); // { id, name, members: [...] }
   const [showMembers, setShowMembers] = useState(false);
@@ -38,10 +43,28 @@ export default function ChatApp() {
   const socketRef = useRef(null);
   const messagesEndRef = useRef(null);
   const activeRef = useRef(null);
+  const meRef = useRef(null);
 
   useEffect(() => {
     activeRef.current = active;
   }, [active]);
+
+  useEffect(() => {
+    meRef.current = me;
+  }, [me]);
+
+  const showToast = useCallback((payload) => {
+    setToast({ ...payload, key: Date.now() });
+  }, []);
+
+  const totalUnread =
+    Object.values(unreadUsers).reduce((a, b) => a + b, 0) +
+    Object.values(unreadGroups).reduce((a, b) => a + b, 0);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.title = totalUnread > 0 ? `(${totalUnread}) Chat` : 'Chat';
+  }, [totalUnread]);
 
   // ─── Restore session ────────────────────────────────────────────────────
   useEffect(() => {
@@ -69,19 +92,59 @@ export default function ChatApp() {
 
     socket.on('direct_message', (msg) => {
       const a = activeRef.current;
-      if (a?.kind === 'user' && (msg.senderId === a.id || msg.receiverId === a.id)) {
+      const isIncoming = msg.senderId !== meRef.current?.id;
+      const isActive = a?.kind === 'user' && (msg.senderId === a.id || msg.receiverId === a.id);
+
+      if (isActive) {
         setMessages((prev) =>
           prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
         );
+      } else if (isIncoming) {
+        setUnreadUsers((prev) => ({
+          ...prev,
+          [msg.senderId]: (prev[msg.senderId] || 0) + 1,
+        }));
+        showToast({
+          kind: 'user',
+          id: msg.senderId,
+          title: msg.sender?.username || 'New message',
+          body: msg.content,
+        });
       }
+    });
+
+    socket.on('added_to_group', ({ group, addedBy }) => {
+      setGroups((prev) =>
+        prev.some((g) => g.id === group.id) ? prev : [...prev, group]
+      );
+      showToast({
+        kind: 'group',
+        id: group.id,
+        title: `Added to ${group.name}`,
+        body: `${addedBy?.username || 'Someone'} added you to the group`,
+      });
     });
 
     socket.on('group_message', (msg) => {
       const a = activeRef.current;
-      if (a?.kind === 'group' && msg.groupId === a.id) {
+      const isIncoming = msg.senderId !== meRef.current?.id;
+      const isActive = a?.kind === 'group' && msg.groupId === a.id;
+
+      if (isActive) {
         setMessages((prev) =>
           prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
         );
+      } else if (isIncoming) {
+        setUnreadGroups((prev) => ({
+          ...prev,
+          [msg.groupId]: (prev[msg.groupId] || 0) + 1,
+        }));
+        showToast({
+          kind: 'group',
+          id: msg.groupId,
+          title: `${msg.sender?.username || 'Someone'} in group`,
+          body: msg.content,
+        });
       }
     });
 
@@ -120,6 +183,26 @@ export default function ChatApp() {
     fetchUsers();
     fetchGroups();
   }, [token, fetchUsers, fetchGroups]);
+
+  // ─── Clear unread count for the active conversation ────────────────────
+  useEffect(() => {
+    if (!active) return;
+    if (active.kind === 'user') {
+      setUnreadUsers((prev) => {
+        if (!prev[active.id]) return prev;
+        const next = { ...prev };
+        delete next[active.id];
+        return next;
+      });
+    } else {
+      setUnreadGroups((prev) => {
+        if (!prev[active.id]) return prev;
+        const next = { ...prev };
+        delete next[active.id];
+        return next;
+      });
+    }
+  }, [active]);
 
   // ─── Load history on active change ──────────────────────────────────────
   useEffect(() => {
@@ -316,7 +399,19 @@ export default function ChatApp() {
               setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
             }
           });
-          socket.on('group_message', (msg) => {
+          socket.on('added_to_group', ({ group, addedBy }) => {
+      setGroups((prev) =>
+        prev.some((g) => g.id === group.id) ? prev : [...prev, group]
+      );
+      showToast({
+        kind: 'group',
+        id: group.id,
+        title: `Added to ${group.name}`,
+        body: `${addedBy?.username || 'Someone'} added you to the group`,
+      });
+    });
+
+    socket.on('group_message', (msg) => {
             const a = activeRef.current;
             if (a?.kind === 'group' && msg.groupId === a.id) {
               setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
@@ -452,7 +547,14 @@ export default function ChatApp() {
                 : 'text-gray-600 hover:bg-gray-50'
             }`}
           >
-            Users ({users.length})
+            <span className="inline-flex items-center gap-2">
+              Users ({users.length})
+              {Object.keys(unreadUsers).length > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 bg-red-500 text-white text-[10px] font-bold rounded-full">
+                  {Object.values(unreadUsers).reduce((a, b) => a + b, 0)}
+                </span>
+              )}
+            </span>
           </button>
           <button
             onClick={() => {
@@ -466,7 +568,14 @@ export default function ChatApp() {
                 : 'text-gray-600 hover:bg-gray-50'
             }`}
           >
-            Groups ({groups.length})
+            <span className="inline-flex items-center gap-2">
+              Groups ({groups.length})
+              {Object.keys(unreadGroups).length > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 bg-red-500 text-white text-[10px] font-bold rounded-full">
+                  {Object.values(unreadGroups).reduce((a, b) => a + b, 0)}
+                </span>
+              )}
+            </span>
           </button>
         </div>
 
@@ -538,6 +647,16 @@ export default function ChatApp() {
                       : item.description || 'Group chat'}
                   </div>
                 </div>
+                {(() => {
+                  const count =
+                    tab === 'users' ? unreadUsers[id] : unreadGroups[id];
+                  if (!count) return null;
+                  return (
+                    <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 bg-red-500 text-white text-[11px] font-bold rounded-full flex-shrink-0">
+                      {count > 99 ? '99+' : count}
+                    </span>
+                  );
+                })()}
               </button>
             );
           })}
@@ -764,6 +883,60 @@ export default function ChatApp() {
                 Add ({addMemberSelection.length})
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ─── Toast Notification ───────────────────────────────────────── */}
+      {toast && (
+        <div
+          key={toast.key}
+          onClick={() => {
+            if (toast.kind === 'user') {
+              const u = users.find((x) => x.id === toast.id);
+              if (u) {
+                setTab('users');
+                setActive({ kind: 'user', id: u.id, name: u.username });
+              }
+            } else {
+              const g = groups.find((x) => x.id === toast.id);
+              if (g) {
+                setTab('groups');
+                setActive({ kind: 'group', id: g.id, name: g.name });
+              }
+            }
+            setToast(null);
+          }}
+          className="fixed top-6 right-6 z-50 w-80 bg-white rounded-2xl shadow-2xl border border-gray-200 overflow-hidden cursor-pointer hover:shadow-2xl transition"
+        >
+          <div className="h-1 bg-gradient-to-r from-blue-500 to-purple-600" />
+          <div className="p-4 flex items-start gap-3">
+            <div
+              className={`w-10 h-10 rounded-full flex items-center justify-center text-white font-semibold flex-shrink-0 ${
+                toast.kind === 'user'
+                  ? 'bg-gradient-to-br from-purple-400 to-pink-500'
+                  : 'bg-gradient-to-br from-green-400 to-teal-500'
+              }`}
+            >
+              {toast.title?.[0]?.toUpperCase() || '?'}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold text-gray-800 text-sm truncate">
+                {toast.title}
+              </div>
+              <div className="text-xs text-gray-600 truncate mt-0.5">
+                {toast.body}
+              </div>
+            </div>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setToast(null);
+              }}
+              className="text-gray-400 hover:text-gray-600 text-lg leading-none"
+            >
+              ×
+            </button>
           </div>
         </div>
       )}
