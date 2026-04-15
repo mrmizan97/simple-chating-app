@@ -17,6 +17,16 @@ export class MessageService {
             content,
         });
 
+        // ── Realtime emit ──────────────────────────────────────────────
+        const io = req.app.get('io');
+        if (io && receiverId) {
+            io.to(`user_${receiverId}`)
+              .to(`user_${req.user.id}`)
+              .emit('direct_message', message);
+        } else if (io && groupId) {
+            io.to(`group_${groupId}`).emit('group_message', message);
+        }
+
         return successResponse(res, 'Message sent successfully', { message }, 201);
 
     } catch (error) {

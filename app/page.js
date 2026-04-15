@@ -1,6 +1,8 @@
 "use client";
 import { useState, useEffect, useRef } from 'react';
 
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+
 export default function ChatApp() {
   const [isConnected, setIsConnected] = useState(true);
   const [username, setUsername] = useState('');
@@ -10,19 +12,95 @@ export default function ChatApp() {
   const [userCount, setUserCount] = useState(0);
   const [typingUser, setTypingUser] = useState(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
-  
+
+  // ─── Auth state ─────────────────────────────────────────────────────────
+  const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [token, setToken] = useState(null);
+  const [me, setMe] = useState(null);
+  const [authError, setAuthError] = useState('');
+  const [authLoading, setAuthLoading] = useState(false);
+
   const messagesEndRef = useRef(null);
 
-
+  // Restore session on mount
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const saved = localStorage.getItem('chat_auth');
+    if (!saved) return;
+    try {
+      const { token: t, user } = JSON.parse(saved);
+      if (t && user) {
+        setToken(t);
+        setMe(user);
+        setUsername(user.username);
+        setHasJoined(true);
+      }
+    } catch {}
+  }, []);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
-  const handleJoin = () => {
-    if (username.trim()) {
-      setHasJoined(true);
+  const handleAuthSubmit = async () => {
+    setAuthError('');
+    if (!email.trim() || !password.trim()) {
+      setAuthError('Email and password are required');
+      return;
     }
+    if (authMode === 'register' && !username.trim()) {
+      setAuthError('Username is required');
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      if (authMode === 'register') {
+        const r = await fetch(`${API_URL}/api/auth/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: username.trim(), email: email.trim(), password }),
+        });
+        const d = await r.json();
+        if (!d.status) {
+          setAuthError(d.message || 'Registration failed');
+          return;
+        }
+        setAuthMode('login');
+        setAuthError('Registered! Please log in.');
+        return;
+      }
+
+      const r = await fetch(`${API_URL}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), password }),
+      });
+      const d = await r.json();
+      if (!d.status) {
+        setAuthError(d.message || 'Login failed');
+        return;
+      }
+      localStorage.setItem('chat_auth', JSON.stringify({ token: d.token, user: d.user }));
+      setToken(d.token);
+      setMe(d.user);
+      setUsername(d.user.username);
+      setHasJoined(true);
+    } catch (err) {
+      setAuthError('Network error');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem('chat_auth');
+    setToken(null);
+    setMe(null);
+    setUsername('');
+    setHasJoined(false);
+    setMessages([]);
   };
 
   const handleSendMessage = () => {
@@ -42,7 +120,7 @@ export default function ChatApp() {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (!hasJoined) {
-        handleJoin();
+        handleAuthSubmit();
       } else {
         handleSendMessage();
       }
@@ -61,26 +139,64 @@ export default function ChatApp() {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
               </svg>
             </div>
-            <h1 className="text-3xl font-bold text-gray-800 mb-2">Welcome to Chat</h1>
-            <p className="text-gray-600">Enter your name to start chatting</p>
+            <h1 className="text-3xl font-bold text-gray-800 mb-2">
+              {authMode === 'login' ? 'Welcome Back' : 'Create Account'}
+            </h1>
+            <p className="text-gray-600">
+              {authMode === 'login' ? 'Sign in to start chatting' : 'Register to join the chat'}
+            </p>
           </div>
-          
+
           <div className="space-y-4">
+            {authMode === 'register' && (
+              <input
+                type="text"
+                placeholder="Username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                onKeyPress={handleKeyPress}
+                className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-blue-500 focus:outline-none transition-colors text-gray-800"
+                autoFocus
+              />
+            )}
             <input
-              type="text"
-              placeholder="Your name"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              type="email"
+              placeholder="Email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
               onKeyPress={handleKeyPress}
               className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-blue-500 focus:outline-none transition-colors text-gray-800"
-              autoFocus
+              autoFocus={authMode === 'login'}
             />
+            <input
+              type="password"
+              placeholder="Password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onKeyPress={handleKeyPress}
+              className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-blue-500 focus:outline-none transition-colors text-gray-800"
+            />
+            {authError && (
+              <p className="text-sm text-center text-red-500">{authError}</p>
+            )}
             <button
-              onClick={handleJoin}
-              disabled={!username.trim()}
+              onClick={handleAuthSubmit}
+              disabled={authLoading}
               className="w-full bg-gradient-to-r from-blue-500 to-purple-600 text-white py-3 rounded-xl font-semibold hover:shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              Join Chat
+              {authLoading ? 'Please wait...' : authMode === 'login' ? 'Login' : 'Register'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthError('');
+                setAuthMode(authMode === 'login' ? 'register' : 'login');
+              }}
+              className="w-full text-sm text-blue-600 hover:underline"
+            >
+              {authMode === 'login'
+                ? "Don't have an account? Register"
+                : 'Already have an account? Login'}
             </button>
           </div>
           
@@ -107,14 +223,17 @@ export default function ChatApp() {
           </div>
           <div>
             <h1 className="font-semibold text-gray-800">Chat Room</h1>
-            <p className="text-xs text-gray-500">{userCount} members online</p>
+            <p className="text-xs text-gray-500">
+              {me ? `Signed in as ${me.username}` : `${userCount} members online`}
+            </p>
           </div>
         </div>
-        
-        <button className="p-2 hover:bg-gray-100 rounded-full transition-colors">
-          <svg className="w-6 h-6 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" />
-          </svg>
+
+        <button
+          onClick={handleLogout}
+          className="px-3 py-1.5 text-sm font-medium text-red-600 hover:bg-red-50 rounded-full transition-colors"
+        >
+          Logout
         </button>
       </header>
 

@@ -2,6 +2,7 @@ import express from 'express';
 import http from 'http';
 import cors from 'cors';
 import {Server } from 'socket.io';
+import jwt from 'jsonwebtoken';
 import dotenv from 'dotenv';
 dotenv.config(); 
 
@@ -24,6 +25,19 @@ const io =new Server(server, {
 // app.use(express.static('public'));
 app.use(express.json());
 app.use(cors());
+app.set('io', io);
+
+// ─── Socket auth ─────────────────────────────────────────────────────────────
+io.use((socket, next) => {
+  const token = socket.handshake.auth?.token;
+  if (!token) return next(new Error('No token'));
+  try {
+    socket.user = jwt.verify(token, process.env.JWT_SECRET);
+    next();
+  } catch {
+    next(new Error('Invalid token'));
+  }
+});
 
 app.use('/api/auth', authRoutes);
 app.use('/api/auth', groupRoutes);
@@ -45,6 +59,7 @@ const users = new Map();
 // Handle socket connections
 io.on('connection', (socket) => {
   console.log('New user connected:', socket.id);
+  socket.join(`user_${socket.user.id}`);
 
   // Handle user joining
   socket.on('join', (username) => {

@@ -1,3 +1,5 @@
+import Joi from 'joi';
+
 export const sendMessageSchema = Joi.object({
     content:    Joi.string().min(1).max(5000).required().messages({
         'string.empty': 'Message content cannot be empty',

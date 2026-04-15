@@ -8,8 +8,8 @@ import { sendMessageSchema } from '../validators/messageValidator.js';
 // ─── Message Routes ───────────────────────────────────────────────────────────
 router.use(authenticate)
 router.post('/messages', authenticate, validate(sendMessageSchema), messageController.sendMessage);
-router.get('/groups/:groupId/messages', groupMessages);    
-router.post('/messages/:userId',        sendToUser);       
-router.get('/messages/:userId',         directMessages); 
+router.get('/groups/:groupId/messages', messageController.getGroupMessages);    
+router.post('/messages/:userId',       messageController.sendDirectMessage);       
+router.get('/messages/:userId',         messageController.getDirectMessages); 
 
 export default  router;
