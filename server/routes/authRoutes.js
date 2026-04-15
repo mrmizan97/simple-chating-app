@@ -9,6 +9,7 @@ import validate from '../utils/validator.js';
 router.post('/register', validate(registerSchema), authController.register);
 router.post('/login',validate(loginSchema), authController.login);
 router.get('/profile', authenticate, authController.profile);
+router.get('/users', authenticate, authController.listUsers);
 router.get('/validate', authenticate, authController.validate);
 router.post('/refresh', authController.refresh);
 router.post('/logout', authenticate, authController.logout);  

@@ -81,7 +81,7 @@ export class MessageService {
 
     // ─── Get Group Messages ───────────────────────────────────────────────────
     async getGroupMessages({ groupId, senderId, page = 1, limit = 20 }) {
-        const memberCheck = await GroupService.isMember(groupId, senderId);
+        const memberCheck = await groupService.isMember(groupId, senderId);
         if (!memberCheck) {
             const err = new Error('You are not a member of this group');
             err.status = 403;

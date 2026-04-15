@@ -96,6 +96,15 @@ class AuthService {
         return user;
     };
 
+    // ─── List Users (excluding self) ──────────────────────────────────────────
+    listUsers = async (excludeUserId) => {
+        return User.findAll({
+            where: { id: { [Op.ne]: excludeUserId } },
+            attributes: ['id', 'username', 'email', 'isOnline'],
+            order: [['username', 'ASC']],
+        });
+    };
+
     // ─── Logout ───────────────────────────────────────────────────────────────
     deactivateUser = async (userId) => {
         await User.update({ isOnline: false }, { where: { id: userId } });

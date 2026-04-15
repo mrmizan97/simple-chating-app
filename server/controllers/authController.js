@@ -90,6 +90,17 @@ class AuthController {
         }
     };
 
+    // ─── List Users ───────────────────────────────────────────────────────────
+    listUsers = async (req, res) => {
+        try {
+            const users = await authService.listUsers(req.user.id);
+            return successResponse(res, 'Users fetched', { users });
+        } catch (error) {
+            console.error('List users error:', error);
+            return errorResponse(res, 'Failed to fetch users', 500);
+        }
+    };
+
     // ─── Logout ───────────────────────────────────────────────────────────────
     logout = async (req, res) => {
         try {
