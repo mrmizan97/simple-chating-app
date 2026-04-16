@@ -931,6 +931,34 @@ export default function ChatApp() {
     setGroups([]);
   };
 
+  const avatarFileRef = useRef(null);
+
+  const handleAvatarUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !token) return;
+    const formData = new FormData();
+    formData.append('avatar', file);
+    try {
+      const r = await fetch(`${API_URL}/api/auth/avatar`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      });
+      const d = await r.json();
+      if (d.status && d.avatar) {
+        const updated = { ...me, avatar: d.avatar };
+        setMe(updated);
+        localStorage.setItem('chat_auth', JSON.stringify({ token, user: updated }));
+        showToast({ kind: 'user', id: 0, title: 'Avatar updated', body: 'Your profile picture has been changed' });
+      }
+    } catch {
+      showToast({ kind: 'user', id: 0, title: 'Upload failed', body: 'Could not upload avatar' });
+    }
+    e.target.value = '';
+  };
+
+  const avatarUrl = (path) => path ? `${API_URL}${path}` : null;
+
   // ─── Send message ───────────────────────────────────────────────────────
   const send = useCallback(async () => {
     if (!draft.trim() || !active || !token || sending) return;
@@ -1143,9 +1171,18 @@ export default function ChatApp() {
         {/* User header */}
         <div className="p-3 md:p-4 border-b border-gray-200 flex items-center justify-between bg-gradient-to-r from-blue-500 to-purple-600 text-white">
           <div className="flex items-center gap-2 md:gap-3 min-w-0">
-            <div className="w-9 h-9 md:w-10 md:h-10 bg-white/20 rounded-full flex items-center justify-center font-semibold text-sm md:text-base">
-              {me.username?.[0]?.toUpperCase()}
-            </div>
+            <input type="file" ref={avatarFileRef} onChange={handleAvatarUpload} accept="image/*" className="hidden" />
+            <button
+              onClick={() => avatarFileRef.current?.click()}
+              className="w-9 h-9 md:w-10 md:h-10 rounded-full flex items-center justify-center font-semibold text-sm md:text-base flex-shrink-0 overflow-hidden bg-white/20 hover:ring-2 hover:ring-white/50 transition"
+              title="Change avatar"
+            >
+              {me.avatar ? (
+                <img src={avatarUrl(me.avatar)} alt="" className="w-full h-full object-cover" />
+              ) : (
+                me.username?.[0]?.toUpperCase()
+              )}
+            </button>
             <div className="min-w-0">
               <div className="font-semibold truncate text-sm md:text-base">{me.username}</div>
               <div className="text-[11px] md:text-xs text-white/80 truncate">{me.email}</div>
@@ -1256,6 +1293,7 @@ export default function ChatApp() {
                     kind: tab === 'users' ? 'user' : 'group',
                     id,
                     name,
+                    avatar: item.avatar || null,
                   })
                 }
                 className={`w-full text-left px-4 py-3 flex items-center gap-3 border-b border-gray-100 transition ${
@@ -1264,13 +1302,17 @@ export default function ChatApp() {
               >
                 <div className="relative flex-shrink-0">
                   <div
-                    className={`w-11 h-11 rounded-full flex items-center justify-center text-white font-semibold ${
+                    className={`w-11 h-11 rounded-full flex items-center justify-center text-white font-semibold overflow-hidden ${
                       tab === 'users'
                         ? 'bg-gradient-to-br from-purple-400 to-pink-500'
                         : 'bg-gradient-to-br from-green-400 to-teal-500'
                     }`}
                   >
-                    {name?.[0]?.toUpperCase() || '?'}
+                    {tab === 'users' && item.avatar ? (
+                      <img src={avatarUrl(item.avatar)} alt="" className="w-full h-full object-cover" />
+                    ) : (
+                      name?.[0]?.toUpperCase() || '?'
+                    )}
                   </div>
                   {tab === 'users' && (
                     <span
@@ -1329,13 +1371,17 @@ export default function ChatApp() {
                 </svg>
               </button>
               <div
-                className={`w-9 h-9 md:w-11 md:h-11 rounded-full flex items-center justify-center text-white font-semibold text-sm md:text-base ${
+                className={`w-9 h-9 md:w-11 md:h-11 rounded-full flex items-center justify-center text-white font-semibold text-sm md:text-base overflow-hidden ${
                   active.kind === 'user'
                     ? 'bg-gradient-to-br from-purple-400 to-pink-500'
                     : 'bg-gradient-to-br from-green-400 to-teal-500'
                 }`}
               >
-                {active.name?.[0]?.toUpperCase()}
+                {active.avatar ? (
+                  <img src={avatarUrl(active.avatar)} alt="" className="w-full h-full object-cover" />
+                ) : (
+                  active.name?.[0]?.toUpperCase()
+                )}
               </div>
               <div className="flex-1">
                 <h2 className="font-semibold text-gray-800">{active.name}</h2>
@@ -1470,8 +1516,12 @@ export default function ChatApp() {
                     className={`flex ${isOwn ? 'justify-end' : 'justify-start'} items-end gap-2`}
                   >
                     {!isOwn && (
-                      <div className="w-8 h-8 bg-gradient-to-br from-purple-400 to-pink-500 rounded-full flex items-center justify-center text-white text-xs font-semibold flex-shrink-0">
-                        {msg.sender?.username?.[0]?.toUpperCase() || '?'}
+                      <div className="w-8 h-8 bg-gradient-to-br from-purple-400 to-pink-500 rounded-full flex items-center justify-center text-white text-xs font-semibold flex-shrink-0 overflow-hidden">
+                        {msg.sender?.avatar ? (
+                          <img src={avatarUrl(msg.sender.avatar)} alt="" className="w-full h-full object-cover" />
+                        ) : (
+                          msg.sender?.username?.[0]?.toUpperCase() || '?'
+                        )}
                       </div>
                     )}
                     <div className={`max-w-[75%] md:max-w-xs lg:max-w-md ${isOwn ? 'order-first' : ''}`}>

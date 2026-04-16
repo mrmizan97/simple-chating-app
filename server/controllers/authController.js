@@ -101,6 +101,21 @@ class AuthController {
         }
     };
 
+    // ─── Upload Avatar ─────────────────────────────────────────────────────
+    uploadAvatar = async (req, res) => {
+        try {
+            if (!req.file) {
+                return errorResponse(res, 'No file uploaded', 400);
+            }
+            const avatarUrl = `/uploads/avatars/${req.file.filename}`;
+            await authService.updateAvatar(req.user.id, avatarUrl);
+            return successResponse(res, 'Avatar uploaded', { avatar: avatarUrl });
+        } catch (error) {
+            console.error('Upload avatar error:', error);
+            return errorResponse(res, 'Failed to upload avatar', 500);
+        }
+    };
+
     // ─── Logout ───────────────────────────────────────────────────────────────
     logout = async (req, res) => {
         try {

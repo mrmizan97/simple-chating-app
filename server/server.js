@@ -28,7 +28,12 @@ const io = new Server(server, {
 });
 // Serve static files
 // app.use(express.static('public'));
+import { fileURLToPath } from 'url';
+import { dirname, join } from 'path';
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
 app.use(express.json());
+app.use('/uploads', express.static(join(__dirname, 'uploads')));
 app.use(cors({
   origin: allowedOrigins,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],

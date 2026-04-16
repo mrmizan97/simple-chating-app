@@ -46,6 +46,7 @@ build/
 # Server-side Node
 # ============================
 server/node_modules/
+server/uploads/
 server/dist/
 server/build/
 

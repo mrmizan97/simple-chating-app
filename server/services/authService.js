@@ -42,6 +42,7 @@ class AuthService {
             id: user.id,
             username: user.username,
             email: user.email,
+            avatar: user.avatar
         };
     };
 
@@ -84,7 +85,7 @@ class AuthService {
     getUserById = async (userId) => {
         const user = await User.findOne({
             where: { id: userId },
-            attributes: ['id', 'username', 'email', 'isOnline', 'createdAt'],
+            attributes: ['id', 'username', 'email', 'isOnline', 'avatar','createdAt'],
         });
 
         if (!user) {
@@ -100,9 +101,14 @@ class AuthService {
     listUsers = async (excludeUserId) => {
         return User.findAll({
             where: { id: { [Op.ne]: excludeUserId } },
-            attributes: ['id', 'username', 'email', 'isOnline'],
+            attributes: ['id', 'username', 'email', 'avatar','isOnline'],
             order: [['username', 'ASC']],
         });
+    };
+
+    // ─── Update Avatar ─────────────────────────────────────────────────────
+    updateAvatar = async (userId, avatarUrl) => {
+        await User.update({ avatar: avatarUrl }, { where: { id: userId } });
     };
 
     // ─── Logout ───────────────────────────────────────────────────────────────

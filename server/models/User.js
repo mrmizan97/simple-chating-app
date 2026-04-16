@@ -35,7 +35,12 @@ export const User = sequelize.define('User', {
   lastSeen: {
     type: DataTypes.DATE,
     defaultValue: DataTypes.NOW
-  }
+  },
+  avatar: {
+    type: DataTypes.STRING(255),
+    allowNull: true,
+    defaultValue: null,
+  },
 }, {
   timestamps: true,
   tableName: 'users'
@@ -50,7 +55,7 @@ User.beforeCreate(async (user) => {
 });
 
 // Instance method to compare password
-User.prototype.comparePassword = async function(candidatePassword) {
+User.prototype.comparePassword = async function (candidatePassword) {
   return await bcrypt.compare(candidatePassword, this.password);
 };
 

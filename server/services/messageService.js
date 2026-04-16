@@ -73,8 +73,8 @@ export class MessageService {
         return Message.findOne({
             where: { id: messageId },
             include: [
-                { model: User, as: 'sender', attributes: ['id', 'username'] },
-                { model: User, as: 'receiver', attributes: ['id', 'username'] },
+                { model: User, as: 'sender', attributes: ['id', 'username', 'avatar'] },
+                { model: User, as: 'receiver', attributes: ['id', 'username', 'avatar'] },
             ],
         });
     }
@@ -93,7 +93,7 @@ export class MessageService {
         const { count, rows } = await Message.findAndCountAll({
             where: { groupId, type: 'group' },
             include: [
-                { model: User, as: 'sender', attributes: ['id', 'username'] },
+                { model: User, as: 'sender', attributes: ['id', 'username', 'avatar'] },
             ],
             order: [['createdAt', 'DESC']],
             limit,
@@ -121,8 +121,8 @@ export class MessageService {
                 ],
             },
             include: [
-                { model: User, as: 'sender', attributes: ['id', 'username'] },
-                { model: User, as: 'receiver', attributes: ['id', 'username'] },
+                { model: User, as: 'sender', attributes: ['id', 'username', 'avatar'] },
+                { model: User, as: 'receiver', attributes: ['id', 'username', 'avatar'] },
             ],
             order: [['createdAt', 'DESC']],
             limit,
