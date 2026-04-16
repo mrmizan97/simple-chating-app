@@ -3,9 +3,11 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { io } from 'socket.io-client';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined'
-  ? window.location.protocol === 'https:'
-    ? `https://${window.location.hostname}:3444`
-    : `http://${window.location.hostname}:3001`
+  ? window.location.protocol === 'https:' && window.location.port === '3443'
+    ? `https://${window.location.hostname}:3444`  // local HTTPS dev proxy
+    : window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+    ? `http://${window.location.hostname}:3001`    // local dev
+    : `${window.location.origin}`                  // production (nginx proxies /api)
   : 'http://localhost:3001');
 
 export default function ChatApp() {

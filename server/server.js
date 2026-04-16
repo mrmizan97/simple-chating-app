@@ -16,16 +16,24 @@ const app = express();
 const server = http.createServer(app);
 // const io = socketIo(server);//when server/client same app
 // Configure CORS for Next.js //when server/client app
-const io =new Server(server, {
+const allowedOrigins = process.env.NODE_ENV === 'production'
+  ? [process.env.CLIENT_URL || 'https://yourdomain.com']
+  : '*';
+
+const io = new Server(server, {
   cors: {
-    origin: "*",
-    methods: ["GET", "POST"]
-  }
+    origin: allowedOrigins,
+    methods: ['GET', 'POST'],
+  },
 });
 // Serve static files
 // app.use(express.static('public'));
 app.use(express.json());
-app.use(cors());
+app.use(cors({
+  origin: allowedOrigins,
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+}));
 app.set('io', io);
 
 // ─── Socket auth ─────────────────────────────────────────────────────────────
@@ -45,9 +53,7 @@ app.use('/api/auth', groupRoutes);
 app.use('/api/auth', messageRoutes);
 
 
-sequelize.sync({ alter: false })
-  .then(() => console.log('Database synced'))
-  .catch(err => console.error('Database sync error:', err));
+// Database tables managed by migrations — run: npx sequelize-cli db:migrate
 
 const PORT = process.env.PORT || 3001;
 server.listen(PORT, () => {

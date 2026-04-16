@@ -1,0 +1,11 @@
+node_modules
+.next
+certs
+*.log
+.env
+.env.local
+https-dev.js
+https-api.js
+https-proxy.js
+generate-cert.js
+server/
