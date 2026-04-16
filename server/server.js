@@ -56,6 +56,8 @@ server.listen(PORT, () => {
 
 // Store connected users
 const users = new Map();
+// Track active group calls: groupId -> { groupName, startedBy, startTime, participants }
+const activeGroupCalls = new Map();
 
 // Handle socket connections
 io.on('connection', async (socket) => {
@@ -129,25 +131,96 @@ io.on('connection', async (socket) => {
     });
   });
 
-  // ─── Group Call Signaling ────────────────────────────────────────────────
-  socket.on('group_call_request', ({ groupId, offer, callerName, callType }) => {
-    socket.to(`group_${groupId}`).emit('incoming_group_call', {
-      from: socket.user.id,
-      callerName: callerName || socket.user.username,
+  // ─── Group Call Signaling (WhatsApp-style) ──────────────────────────────
+
+  // Start a group call — track it on server, ring all members
+  socket.on('group_call_start', async ({ groupId }) => {
+    let groupName = '';
+    try {
+      const group = await groupService.getGroupById(groupId);
+      groupName = group.name;
+    } catch {}
+
+    // Create or get existing call
+    if (!activeGroupCalls.has(groupId)) {
+      activeGroupCalls.set(groupId, {
+        groupName,
+        startedBy: socket.user.id,
+        startTime: Date.now(),
+        participants: new Map(), // userId -> { username, status: 'connected' }
+      });
+    }
+    const call = activeGroupCalls.get(groupId);
+    call.participants.set(socket.user.id, {
+      username: socket.user.username,
+      status: 'connected',
+    });
+
+    // Notify everyone in the group about the call
+    socket.to(`group_${groupId}`).emit('group_call_ring', {
       groupId,
+      groupName,
+      callerId: socket.user.id,
+      callerName: socket.user.username,
+      participants: Object.fromEntries(call.participants),
+    });
+
+    // Send current state back to caller
+    socket.emit('group_call_state', {
+      groupId,
+      groupName,
+      participants: Object.fromEntries(call.participants),
+      startTime: call.startTime,
+    });
+  });
+
+  // Member joins an active group call
+  socket.on('group_call_join', ({ groupId }) => {
+    const call = activeGroupCalls.get(groupId);
+    if (!call) return;
+
+    call.participants.set(socket.user.id, {
+      username: socket.user.username,
+      status: 'connected',
+    });
+
+    // Tell all group members about updated participants
+    io.to(`group_${groupId}`).emit('group_call_state', {
+      groupId,
+      groupName: call.groupName,
+      participants: Object.fromEntries(call.participants),
+      startTime: call.startTime,
+    });
+
+    // Tell existing connected participants to create PC for the new joiner
+    socket.to(`group_${groupId}`).emit('group_call_peer_joined', {
+      from: socket.user.id,
+      username: socket.user.username,
+      groupId,
+    });
+  });
+
+  // WebRTC offer relay (peer-to-peer within group call)
+  socket.on('group_call_offer', ({ to, offer, groupId }) => {
+    io.to(`user_${to}`).emit('group_call_offer', {
+      from: socket.user.id,
+      username: socket.user.username,
       offer,
-      callType: callType || 'audio',
-    });
-  });
-
-  socket.on('group_call_accepted', ({ to, groupId, answer }) => {
-    io.to(`user_${to}`).emit('group_call_accepted', {
-      from: socket.user.id,
       groupId,
-      answer,
     });
   });
 
+  // WebRTC answer relay
+  socket.on('group_call_answer', ({ to, answer, groupId }) => {
+    io.to(`user_${to}`).emit('group_call_answer', {
+      from: socket.user.id,
+      username: socket.user.username,
+      answer,
+      groupId,
+    });
+  });
+
+  // ICE candidate relay
   socket.on('group_ice_candidate', ({ to, candidate, groupId }) => {
     io.to(`user_${to}`).emit('group_ice_candidate', {
       from: socket.user.id,
@@ -156,21 +229,79 @@ io.on('connection', async (socket) => {
     });
   });
 
-  socket.on('group_call_end', ({ groupId }) => {
-    socket.to(`group_${groupId}`).emit('group_call_ended', {
+  // Member leaves the call
+  socket.on('group_call_leave', ({ groupId }) => {
+    const call = activeGroupCalls.get(groupId);
+    if (!call) return;
+
+    call.participants.delete(socket.user.id);
+
+    // Notify peers to close PC
+    socket.to(`group_${groupId}`).emit('group_call_peer_left', {
       from: socket.user.id,
       groupId,
     });
+
+    // If no one left, end the call
+    if (call.participants.size === 0) {
+      activeGroupCalls.delete(groupId);
+      io.to(`group_${groupId}`).emit('group_call_ended', { groupId });
+    } else {
+      // Broadcast updated state
+      io.to(`group_${groupId}`).emit('group_call_state', {
+        groupId,
+        groupName: call.groupName,
+        participants: Object.fromEntries(call.participants),
+        startTime: call.startTime,
+      });
+    }
   });
 
-  // Handle disconnection
+  // Check if a group has an active call (for "Join" button)
+  socket.on('group_call_check', ({ groupId }, ack) => {
+    const call = activeGroupCalls.get(groupId);
+    if (call && call.participants.size > 0) {
+      ack({
+        active: true,
+        groupName: call.groupName,
+        participants: Object.fromEntries(call.participants),
+        startTime: call.startTime,
+      });
+    } else {
+      ack({ active: false });
+    }
+  });
+
+  // Handle disconnection — also leave any active group calls
   socket.on('disconnect', () => {
     const username = users.get(socket.id);
     if (username) {
       users.delete(socket.id);
       io.emit('user-left', { username, userCount: users.size });
-      console.log(`${username} left the chat`);
     }
+
+    // Remove from all active group calls
+    for (const [groupId, call] of activeGroupCalls.entries()) {
+      if (call.participants.has(socket.user.id)) {
+        call.participants.delete(socket.user.id);
+        io.to(`group_${groupId}`).emit('group_call_peer_left', {
+          from: socket.user.id,
+          groupId,
+        });
+        if (call.participants.size === 0) {
+          activeGroupCalls.delete(groupId);
+          io.to(`group_${groupId}`).emit('group_call_ended', { groupId });
+        } else {
+          io.to(`group_${groupId}`).emit('group_call_state', {
+            groupId,
+            groupName: call.groupName,
+            participants: Object.fromEntries(call.participants),
+            startTime: call.startTime,
+          });
+        }
+      }
+    }
+
     console.log('User disconnected:', socket.id);
   });
 });

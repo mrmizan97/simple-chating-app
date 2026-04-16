@@ -43,12 +43,59 @@ export default function ChatApp() {
   const [addingMembers, setAddingMembers] = useState(false);
   const [creatingGroup, setCreatingGroup] = useState(false);
 
-  // ─── Call state ─────────────────────────────────────────────────────────
+  // ─── Call state (1-to-1) ─────────────────────────────────────────────────
   const [callState, setCallState] = useState('idle'); // idle | outgoing | incoming | active
   const [callPeer, setCallPeer] = useState(null); // { id, name }
   const [callType, setCallType] = useState('audio');
   const [isMuted, setIsMuted] = useState(false);
   const [callDuration, setCallDuration] = useState(0);
+
+  // ─── Group call state (WhatsApp-style) ──────────────────────────────────
+  const [groupCallState, setGroupCallState] = useState('idle'); // idle | ringing | active
+  const [groupCallInfo, setGroupCallInfo] = useState(null); // { groupId, groupName, callerName, callerId }
+  const [groupCallParticipants, setGroupCallParticipants] = useState({}); // { [userId]: { username, status } }
+  const [activeGroupCallId, setActiveGroupCallId] = useState(null); // shown as "Join" button in group header
+
+  // ─── Call popup controls ──────────────────────────────────────────────
+  const [callPopupMode, setCallPopupMode] = useState('normal'); // 'mini' | 'normal' | 'max'
+  const [callPopupPos, setCallPopupPos] = useState({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const dragOffset = useRef({ x: 0, y: 0 });
+  const popupRef = useRef(null);
+
+  // Reset popup mode when call starts
+  useEffect(() => {
+    if (callState !== 'idle' || groupCallState !== 'idle') {
+      setCallPopupMode('normal');
+      setCallPopupPos({ x: 0, y: 0 });
+    }
+  }, [callState, groupCallState]);
+
+  const onDragStart = (e) => {
+    if (callPopupMode === 'max') return;
+    const el = popupRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    dragOffset.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    setIsDragging(true);
+  };
+
+  useEffect(() => {
+    if (!isDragging) return;
+    const onMove = (e) => {
+      setCallPopupPos({
+        x: e.clientX - dragOffset.current.x,
+        y: e.clientY - dragOffset.current.y,
+      });
+    };
+    const onUp = () => setIsDragging(false);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [isDragging]);
 
   const socketRef = useRef(null);
   const messagesEndRef = useRef(null);
@@ -59,6 +106,12 @@ export default function ChatApp() {
   const remoteAudioRef = useRef(null);
   const callTimerRef = useRef(null);
   const iceCandidateQueue = useRef([]);
+
+  // Group call refs (mesh: one PeerConnection per participant)
+  const groupPCsRef = useRef({}); // { [peerId]: RTCPeerConnection }
+  const groupStreamRef = useRef(null);
+  const groupAudiosRef = useRef({}); // { [peerId]: HTMLAudioElement }
+  const groupIceQueues = useRef({}); // { [peerId]: [candidate] }
 
   useEffect(() => {
     activeRef.current = active;
@@ -236,14 +289,177 @@ export default function ChatApp() {
   }, [callPeer, cleanupCall]);
 
   const toggleMute = useCallback(() => {
-    if (localStreamRef.current) {
-      const track = localStreamRef.current.getAudioTracks()[0];
+    const stream = localStreamRef.current || groupStreamRef.current;
+    if (stream) {
+      const track = stream.getAudioTracks()[0];
       if (track) {
         track.enabled = !track.enabled;
         setIsMuted(!track.enabled);
       }
     }
   }, []);
+
+  // ─── Group Call helpers (WhatsApp-style mesh) ──────────────────────────
+  const groupCallInfoRef = useRef(null);
+  useEffect(() => {
+    groupCallInfoRef.current = groupCallInfo;
+  }, [groupCallInfo]);
+
+  const cleanupGroupCall = useCallback(() => {
+    Object.values(groupPCsRef.current).forEach((pc) => pc.close());
+    groupPCsRef.current = {};
+    Object.values(groupAudiosRef.current).forEach((el) => {
+      el.srcObject = null;
+      el.remove();
+    });
+    groupAudiosRef.current = {};
+    groupIceQueues.current = {};
+    if (groupStreamRef.current) {
+      groupStreamRef.current.getTracks().forEach((t) => t.stop());
+      groupStreamRef.current = null;
+    }
+    if (callTimerRef.current) {
+      clearInterval(callTimerRef.current);
+      callTimerRef.current = null;
+    }
+    setGroupCallState('idle');
+    setGroupCallInfo(null);
+    setGroupCallParticipants({});
+    setIsMuted(false);
+    setCallDuration(0);
+  }, []);
+
+  const createGroupPC = useCallback((peerId) => {
+    if (groupPCsRef.current[peerId]) return groupPCsRef.current[peerId];
+    const pc = new RTCPeerConnection(ICE_SERVERS);
+
+    pc.onicecandidate = (e) => {
+      if (e.candidate && socketRef.current) {
+        socketRef.current.emit('group_ice_candidate', {
+          to: peerId,
+          candidate: e.candidate,
+          groupId: groupCallInfoRef.current?.groupId,
+        });
+      }
+    };
+
+    pc.ontrack = (e) => {
+      if (!groupAudiosRef.current[peerId]) {
+        const audio = document.createElement('audio');
+        audio.autoplay = true;
+        document.body.appendChild(audio);
+        groupAudiosRef.current[peerId] = audio;
+      }
+      groupAudiosRef.current[peerId].srcObject = e.streams[0];
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+        pc.close();
+        delete groupPCsRef.current[peerId];
+        if (groupAudiosRef.current[peerId]) {
+          groupAudiosRef.current[peerId].srcObject = null;
+          groupAudiosRef.current[peerId].remove();
+          delete groupAudiosRef.current[peerId];
+        }
+      }
+    };
+
+    if (groupStreamRef.current) {
+      groupStreamRef.current.getTracks().forEach((t) => pc.addTrack(t, groupStreamRef.current));
+    }
+
+    groupPCsRef.current[peerId] = pc;
+    return pc;
+  }, []);
+
+  // Start or join a group call
+  const startGroupCall = useCallback(
+    async (groupId, groupName) => {
+      if (groupCallState !== 'idle' || callState !== 'idle' || !socketRef.current) return;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        groupStreamRef.current = stream;
+
+        setGroupCallState('active');
+        setGroupCallInfo({ groupId, groupName });
+        setCallDuration(0);
+        callTimerRef.current = setInterval(() => setCallDuration((d) => d + 1), 1000);
+
+        socketRef.current.emit('group_call_start', { groupId });
+      } catch (err) {
+        console.error('Failed to start group call:', err);
+        cleanupGroupCall();
+      }
+    },
+    [groupCallState, callState, cleanupGroupCall]
+  );
+
+  // Accept ringing call
+  const acceptGroupCall = useCallback(async () => {
+    if (!socketRef.current || !groupCallInfo) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      groupStreamRef.current = stream;
+
+      setGroupCallState('active');
+      setCallDuration(0);
+      callTimerRef.current = setInterval(() => setCallDuration((d) => d + 1), 1000);
+
+      socketRef.current.emit('group_call_join', { groupId: groupCallInfo.groupId });
+    } catch (err) {
+      console.error('Failed to accept group call:', err);
+      cleanupGroupCall();
+    }
+  }, [groupCallInfo, cleanupGroupCall]);
+
+  // Join ongoing call (from "Join" button in chat header)
+  const joinGroupCall = useCallback(
+    async (groupId, groupName) => {
+      if (groupCallState !== 'idle' || callState !== 'idle' || !socketRef.current) return;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        groupStreamRef.current = stream;
+
+        setGroupCallState('active');
+        setGroupCallInfo({ groupId, groupName });
+        setCallDuration(0);
+        callTimerRef.current = setInterval(() => setCallDuration((d) => d + 1), 1000);
+
+        socketRef.current.emit('group_call_join', { groupId });
+      } catch (err) {
+        console.error('Failed to join group call:', err);
+        cleanupGroupCall();
+      }
+    },
+    [groupCallState, callState, cleanupGroupCall]
+  );
+
+  const rejectGroupCall = useCallback(() => {
+    cleanupGroupCall();
+  }, [cleanupGroupCall]);
+
+  const leaveGroupCall = useCallback(() => {
+    if (socketRef.current && groupCallInfo) {
+      socketRef.current.emit('group_call_leave', { groupId: groupCallInfo.groupId });
+    }
+    cleanupGroupCall();
+  }, [groupCallInfo, cleanupGroupCall]);
+
+  // Check for active call when viewing a group
+  useEffect(() => {
+    if (!active || active.kind !== 'group' || !socketRef.current) {
+      setActiveGroupCallId(null);
+      return;
+    }
+    socketRef.current.emit('group_call_check', { groupId: active.id }, (resp) => {
+      if (resp?.active && groupCallState === 'idle') {
+        setActiveGroupCallId(active.id);
+      } else {
+        setActiveGroupCallId(null);
+      }
+    });
+  }, [active, groupCallState]);
 
   // ─── Restore session ────────────────────────────────────────────────────
   useEffect(() => {
@@ -276,7 +492,7 @@ export default function ChatApp() {
 
       if (isActive) {
         setMessages((prev) =>
-          prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
+          (Array.isArray(prev) ? prev : []).some((m) => m.id === msg.id) ? prev : [...prev, msg]
         );
       } else if (isIncoming) {
         setUnreadUsers((prev) => ({
@@ -293,9 +509,10 @@ export default function ChatApp() {
     });
 
     socket.on('added_to_group', ({ group, addedBy }) => {
-      setGroups((prev) =>
-        prev.some((g) => g.id === group.id) ? prev : [...prev, group]
-      );
+      setGroups((prev) => {
+        const arr = Array.isArray(prev) ? prev : [];
+        return arr.some((g) => g.id === group.id) ? arr : [...arr, group];
+      });
       showToast({
         kind: 'group',
         id: group.id,
@@ -311,7 +528,7 @@ export default function ChatApp() {
 
       if (isActive) {
         setMessages((prev) =>
-          prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
+          (Array.isArray(prev) ? prev : []).some((m) => m.id === msg.id) ? prev : [...prev, msg]
         );
       } else if (isIncoming) {
         setUnreadGroups((prev) => ({
@@ -380,6 +597,122 @@ export default function ChatApp() {
       iceCandidateQueue.current = [];
       setCallState('idle');
       setCallPeer(null);
+      setIsMuted(false);
+      setCallDuration(0);
+    });
+
+    // ─── Group call signaling listeners (WhatsApp-style) ──────────────────
+
+    // Incoming call ring
+    socket.on('group_call_ring', ({ groupId, groupName, callerId, callerName, participants }) => {
+      if (groupCallState !== 'idle' && groupCallInfoRef.current?.groupId === groupId) return;
+      setGroupCallState('ringing');
+      setGroupCallInfo({ groupId, groupName, callerName, callerId });
+      setGroupCallParticipants(participants || {});
+    });
+
+    // Updated participant state
+    socket.on('group_call_state', ({ groupId, groupName, participants, startTime }) => {
+      setGroupCallParticipants(participants || {});
+      if (groupCallInfoRef.current?.groupId === groupId && groupName) {
+        setGroupCallInfo((prev) => prev ? { ...prev, groupName } : prev);
+      }
+      // If viewing this group, update join button
+      if (activeRef.current?.kind === 'group' && activeRef.current?.id === groupId) {
+        setActiveGroupCallId(groupId);
+      }
+    });
+
+    // New peer joined — if we're in the call, create offer for them
+    socket.on('group_call_peer_joined', async ({ from, username: peerName, groupId }) => {
+      if (!groupStreamRef.current || groupPCsRef.current[from]) return;
+      try {
+        const pc = createGroupPC(from);
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        socketRef.current?.emit('group_call_offer', {
+          to: from,
+          offer,
+          groupId,
+        });
+      } catch (err) {
+        console.error('Failed to create offer for joiner:', err);
+      }
+    });
+
+    // Receive offer from existing participant
+    socket.on('group_call_offer', async ({ from, username: peerName, offer, groupId }) => {
+      if (!groupStreamRef.current) return;
+      try {
+        const pc = createGroupPC(from);
+        await pc.setRemoteDescription(new RTCSessionDescription(offer));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+
+        const q = groupIceQueues.current[from] || [];
+        for (const c of q) await pc.addIceCandidate(new RTCIceCandidate(c));
+        groupIceQueues.current[from] = [];
+
+        socketRef.current?.emit('group_call_answer', {
+          to: from,
+          answer,
+          groupId,
+        });
+      } catch (err) {
+        console.error('Failed to handle group offer:', err);
+      }
+    });
+
+    // Receive answer
+    socket.on('group_call_answer', async ({ from, answer }) => {
+      const pc = groupPCsRef.current[from];
+      if (pc) {
+        await pc.setRemoteDescription(new RTCSessionDescription(answer));
+        const q = groupIceQueues.current[from] || [];
+        for (const c of q) await pc.addIceCandidate(new RTCIceCandidate(c));
+        groupIceQueues.current[from] = [];
+      }
+    });
+
+    // ICE candidate
+    socket.on('group_ice_candidate', async ({ from, candidate }) => {
+      const pc = groupPCsRef.current[from];
+      if (pc && pc.remoteDescription) {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } else {
+        if (!groupIceQueues.current[from]) groupIceQueues.current[from] = [];
+        groupIceQueues.current[from].push(candidate);
+      }
+    });
+
+    // Peer left the call
+    socket.on('group_call_peer_left', ({ from }) => {
+      const pc = groupPCsRef.current[from];
+      if (pc) { pc.close(); delete groupPCsRef.current[from]; }
+      if (groupAudiosRef.current[from]) {
+        groupAudiosRef.current[from].srcObject = null;
+        groupAudiosRef.current[from].remove();
+        delete groupAudiosRef.current[from];
+      }
+    });
+
+    // Call fully ended (no participants left)
+    socket.on('group_call_ended', ({ groupId }) => {
+      Object.values(groupPCsRef.current).forEach((pc) => pc.close());
+      groupPCsRef.current = {};
+      Object.values(groupAudiosRef.current).forEach((el) => { el.srcObject = null; el.remove(); });
+      groupAudiosRef.current = {};
+      groupIceQueues.current = {};
+      if (groupStreamRef.current) {
+        groupStreamRef.current.getTracks().forEach((t) => t.stop());
+        groupStreamRef.current = null;
+      }
+      if (callTimerRef.current) clearInterval(callTimerRef.current);
+      callTimerRef.current = null;
+      setGroupCallState('idle');
+      setGroupCallInfo(null);
+      setGroupCallParticipants({});
+      setActiveGroupCallId(null);
       setIsMuted(false);
       setCallDuration(0);
     });
@@ -542,7 +875,7 @@ export default function ChatApp() {
       const d = await r.json();
       if (d.status && d.message) {
         setMessages((prev) =>
-          prev.some((m) => m.id === d.message.id) ? prev : [...prev, d.message]
+          (Array.isArray(prev) ? prev : []).some((m) => m.id === d.message.id) ? prev : [...prev, d.message]
         );
         setDraft('');
       }
@@ -632,36 +965,6 @@ export default function ChatApp() {
         setNewGroupName('');
         setNewGroupDesc('');
         setNewGroupMembers([]);
-        // Reconnect socket so new group room is joined
-        if (socketRef.current) {
-          socketRef.current.disconnect();
-          const socket = io(API_URL, { auth: { token } });
-          socketRef.current = socket;
-          socket.on('direct_message', (msg) => {
-            const a = activeRef.current;
-            if (a?.kind === 'user' && (msg.senderId === a.id || msg.receiverId === a.id)) {
-              setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
-            }
-          });
-          socket.on('added_to_group', ({ group, addedBy }) => {
-      setGroups((prev) =>
-        prev.some((g) => g.id === group.id) ? prev : [...prev, group]
-      );
-      showToast({
-        kind: 'group',
-        id: group.id,
-        title: `Added to ${group.name}`,
-        body: `${addedBy?.username || 'Someone'} added you to the group`,
-      });
-    });
-
-    socket.on('group_message', (msg) => {
-            const a = activeRef.current;
-            if (a?.kind === 'group' && msg.groupId === a.id) {
-              setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
-            }
-          });
-        }
       } else {
         alert(d.message || 'Failed to create group');
       }
@@ -956,6 +1259,25 @@ export default function ChatApp() {
               )}
               {active.kind === 'group' && (
                 <div className="flex gap-2">
+                  {activeGroupCallId === active.id && groupCallState === 'idle' ? (
+                    <button
+                      onClick={() => joinGroupCall(active.id, active.name)}
+                      className="px-4 py-2 bg-green-500 hover:bg-green-600 text-white rounded-lg text-sm font-medium animate-pulse transition"
+                    >
+                      Join Call
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => startGroupCall(active.id, active.name)}
+                      disabled={callState !== 'idle' || groupCallState !== 'idle'}
+                      className="p-2.5 rounded-full bg-green-500 hover:bg-green-600 text-white transition disabled:opacity-50 disabled:cursor-not-allowed"
+                      title="Start group call"
+                    >
+                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                      </svg>
+                    </button>
+                  )}
                   <button
                     onClick={() => {
                       const next = !showMembers;
@@ -1149,110 +1471,312 @@ export default function ChatApp() {
       {/* Hidden remote audio element */}
       <audio ref={remoteAudioRef} autoPlay />
 
-      {/* ─── Outgoing Call ─────────────────────────────────────────────── */}
+      {/* ─── Outgoing Call Popup ──────────────────────────────────────── */}
       {callState === 'outgoing' && callPeer && (
-        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50">
-          <div className="bg-white rounded-3xl shadow-2xl p-8 w-80 text-center">
-            <div className="w-20 h-20 mx-auto mb-4 bg-gradient-to-br from-green-400 to-green-600 rounded-full flex items-center justify-center">
-              <svg className="w-10 h-10 text-white animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <div className="fixed top-6 right-6 z-50 w-80 bg-gray-900 rounded-2xl shadow-2xl overflow-hidden border border-gray-700">
+          <div className="h-1 bg-gradient-to-r from-green-400 to-green-600" />
+          <div className="p-5 flex items-center gap-4">
+            <div className="w-12 h-12 bg-gradient-to-br from-green-400 to-green-600 rounded-full flex items-center justify-center flex-shrink-0">
+              <svg className="w-6 h-6 text-white animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
               </svg>
             </div>
-            <h3 className="text-lg font-semibold text-gray-800 mb-1">Calling...</h3>
-            <p className="text-gray-500 mb-6">{callPeer.name}</p>
-            <div className="flex justify-center">
-              <button
-                onClick={endCall}
-                className="w-14 h-14 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center transition"
-              >
-                <svg className="w-7 h-7 rotate-[135deg]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
-                </svg>
-              </button>
+            <div className="flex-1 min-w-0">
+              <p className="text-white font-semibold truncate">{callPeer.name}</p>
+              <p className="text-gray-400 text-sm">Calling...</p>
             </div>
+            <button
+              onClick={endCall}
+              className="w-10 h-10 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center flex-shrink-0"
+            >
+              <svg className="w-5 h-5 rotate-[135deg]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+              </svg>
+            </button>
           </div>
         </div>
       )}
 
-      {/* ─── Incoming Call ──────────────────────────────────────────────── */}
+      {/* ─── Incoming Call Popup ──────────────────────────────────────── */}
       {callState === 'incoming' && callPeer && (
-        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50">
-          <div className="bg-white rounded-3xl shadow-2xl p-8 w-80 text-center">
-            <div className="w-20 h-20 mx-auto mb-4 bg-gradient-to-br from-blue-400 to-purple-600 rounded-full flex items-center justify-center animate-bounce">
-              <svg className="w-10 h-10 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
-              </svg>
-            </div>
-            <h3 className="text-lg font-semibold text-gray-800 mb-1">Incoming Call</h3>
-            <p className="text-gray-500 mb-6">{callPeer.name}</p>
-            <div className="flex justify-center gap-6">
-              <button
-                onClick={() => rejectCall(callPeer.id)}
-                className="w-14 h-14 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center transition"
-              >
-                <svg className="w-7 h-7 rotate-[135deg]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <div className="fixed top-6 right-6 z-50 w-80 bg-gray-900 rounded-2xl shadow-2xl overflow-hidden border border-gray-700">
+          <div className="h-1 bg-gradient-to-r from-blue-400 to-purple-600" />
+          <div className="p-5">
+            <div className="flex items-center gap-4">
+              <div className="w-12 h-12 bg-gradient-to-br from-blue-400 to-purple-600 rounded-full flex items-center justify-center flex-shrink-0 animate-pulse">
+                <svg className="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
                 </svg>
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-white font-semibold truncate">{callPeer.name}</p>
+                <p className="text-gray-400 text-sm">Incoming call...</p>
+              </div>
+            </div>
+            <div className="flex gap-3 mt-4">
+              <button
+                onClick={() => rejectCall(callPeer.id)}
+                className="flex-1 py-2.5 rounded-xl bg-red-500 hover:bg-red-600 text-white text-sm font-semibold transition"
+              >
+                Decline
               </button>
               <button
                 onClick={() => acceptCall(callPeer.id, callPeer.offer)}
-                className="w-14 h-14 rounded-full bg-green-500 hover:bg-green-600 text-white flex items-center justify-center transition"
+                className="flex-1 py-2.5 rounded-xl bg-green-500 hover:bg-green-600 text-white text-sm font-semibold transition"
               >
-                <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
-                </svg>
+                Accept
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* ─── Active Call Bar ────────────────────────────────────────────── */}
+      {/* ─── Active 1-to-1 Call Popup (draggable, min/max) ──────────── */}
       {callState === 'active' && callPeer && (
-        <div className="fixed top-0 left-0 right-0 z-50 bg-gradient-to-r from-green-500 to-green-600 text-white shadow-lg">
-          <div className="max-w-7xl mx-auto px-6 py-3 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 bg-white/20 rounded-full flex items-center justify-center">
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
-                </svg>
+        <div
+          ref={popupRef}
+          className={`fixed z-50 bg-gray-900 shadow-2xl overflow-hidden border border-gray-700 select-none ${
+            callPopupMode === 'max'
+              ? 'inset-0 rounded-none'
+              : callPopupMode === 'mini'
+              ? 'rounded-full'
+              : 'rounded-2xl'
+          }`}
+          style={
+            callPopupMode === 'max'
+              ? {}
+              : callPopupPos.x || callPopupPos.y
+              ? { left: callPopupPos.x, top: callPopupPos.y }
+              : { bottom: 24, right: 24 }
+          }
+        >
+          {/* Minimized: just a circle */}
+          {callPopupMode === 'mini' && (
+            <div
+              className="w-14 h-14 bg-green-500 rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing"
+              onMouseDown={onDragStart}
+              onClick={() => setCallPopupMode('normal')}
+            >
+              <span className="text-white font-bold text-lg">{callPeer.name?.[0]?.toUpperCase()}</span>
+            </div>
+          )}
+
+          {/* Normal */}
+          {callPopupMode === 'normal' && (
+            <div className="w-72">
+              <div
+                className="h-1 bg-gradient-to-r from-green-400 to-green-600 cursor-grab active:cursor-grabbing"
+                onMouseDown={onDragStart}
+              />
+              {/* Window controls */}
+              <div className="flex items-center justify-end gap-1 px-2 pt-2 cursor-grab active:cursor-grabbing" onMouseDown={onDragStart}>
+                <button onClick={() => setCallPopupMode('mini')} className="w-5 h-5 rounded-full bg-yellow-500 hover:bg-yellow-400 flex items-center justify-center text-[9px] text-yellow-900 font-bold" title="Minimize">−</button>
+                <button onClick={() => setCallPopupMode('max')} className="w-5 h-5 rounded-full bg-green-500 hover:bg-green-400 flex items-center justify-center text-[9px] text-green-900 font-bold" title="Maximize">⤢</button>
               </div>
-              <div>
-                <span className="font-semibold">{callPeer.name}</span>
-                <span className="mx-2 text-white/60">|</span>
-                <span className="text-sm text-white/80">{formatDuration(callDuration)}</span>
+              <div className="p-4 pt-2 flex items-center gap-3">
+                <div className="w-10 h-10 bg-gradient-to-br from-purple-400 to-pink-500 rounded-full flex items-center justify-center text-white font-bold text-sm flex-shrink-0">
+                  {callPeer.name?.[0]?.toUpperCase() || '?'}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-white font-semibold text-sm truncate">{callPeer.name}</p>
+                  <p className="text-green-400 text-xs font-mono">{formatDuration(callDuration)}</p>
+                </div>
+                <button onClick={toggleMute} className={`w-8 h-8 rounded-full flex items-center justify-center transition ${isMuted ? 'bg-white text-gray-900' : 'bg-gray-700 hover:bg-gray-600 text-white'}`}>
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    {isMuted
+                      ? <><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" /></>
+                      : <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />}
+                  </svg>
+                </button>
+                <button onClick={endCall} className="w-8 h-8 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center">
+                  <svg className="w-4 h-4 rotate-[135deg]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                  </svg>
+                </button>
               </div>
             </div>
-            <div className="flex items-center gap-3">
+          )}
+
+          {/* Maximized: full-screen */}
+          {callPopupMode === 'max' && (
+            <div className="h-full flex flex-col bg-gradient-to-b from-gray-900 to-gray-800">
+              <div className="flex items-center justify-end gap-1 px-4 pt-4">
+                <button onClick={() => setCallPopupMode('mini')} className="w-6 h-6 rounded-full bg-yellow-500 hover:bg-yellow-400 flex items-center justify-center text-xs text-yellow-900 font-bold" title="Minimize">−</button>
+                <button onClick={() => setCallPopupMode('normal')} className="w-6 h-6 rounded-full bg-green-500 hover:bg-green-400 flex items-center justify-center text-xs text-green-900 font-bold" title="Restore">⤡</button>
+              </div>
+              <div className="flex-1 flex flex-col items-center justify-center gap-4">
+                <div className="w-24 h-24 bg-gradient-to-br from-purple-400 to-pink-500 rounded-full flex items-center justify-center text-white text-3xl font-bold">
+                  {callPeer.name?.[0]?.toUpperCase() || '?'}
+                </div>
+                <h2 className="text-white text-2xl font-bold">{callPeer.name}</h2>
+                <p className="text-green-400 font-mono">{formatDuration(callDuration)}</p>
+              </div>
+              <div className="flex justify-center gap-6 pb-12">
+                <button onClick={toggleMute} className={`w-14 h-14 rounded-full flex items-center justify-center transition ${isMuted ? 'bg-white text-gray-900' : 'bg-gray-600 hover:bg-gray-500 text-white'}`}>
+                  <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    {isMuted
+                      ? <><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" /></>
+                      : <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />}
+                  </svg>
+                </button>
+                <button onClick={endCall} className="w-16 h-16 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center shadow-lg shadow-red-500/30">
+                  <svg className="w-8 h-8 rotate-[135deg]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ─── Incoming Group Call Popup ───────────────────────────────── */}
+      {groupCallState === 'ringing' && groupCallInfo && (
+        <div className="fixed top-6 right-6 z-50 w-80 bg-gray-900 rounded-2xl shadow-2xl overflow-hidden border border-gray-700">
+          <div className="h-1 bg-gradient-to-r from-green-400 to-teal-500" />
+          <div className="p-5">
+            <p className="text-green-400 text-xs font-semibold uppercase tracking-wider">Incoming Group Call</p>
+            <h3 className="text-white font-bold text-lg mt-1">{groupCallInfo.groupName || 'Group Call'}</h3>
+            <p className="text-gray-400 text-sm">{groupCallInfo.callerName} is calling...</p>
+            <div className="flex gap-3 mt-4">
               <button
-                onClick={toggleMute}
-                className={`w-10 h-10 rounded-full flex items-center justify-center transition ${
-                  isMuted ? 'bg-red-500 hover:bg-red-600' : 'bg-white/20 hover:bg-white/30'
-                }`}
-                title={isMuted ? 'Unmute' : 'Mute'}
+                onClick={rejectGroupCall}
+                className="flex-1 py-2.5 rounded-xl bg-red-500 hover:bg-red-600 text-white text-sm font-semibold transition"
               >
-                {isMuted ? (
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" />
-                  </svg>
-                ) : (
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
-                  </svg>
-                )}
+                Decline
               </button>
               <button
-                onClick={endCall}
-                className="w-10 h-10 rounded-full bg-red-500 hover:bg-red-600 flex items-center justify-center transition"
-                title="End call"
+                onClick={acceptGroupCall}
+                className="flex-1 py-2.5 rounded-xl bg-green-500 hover:bg-green-600 text-white text-sm font-semibold transition"
               >
-                <svg className="w-5 h-5 rotate-[135deg]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
-                </svg>
+                Accept
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ─── Active Group Call Popup (draggable, min/max) ──────────── */}
+      {groupCallState === 'active' && groupCallInfo && (
+        <div
+          ref={popupRef}
+          className={`fixed z-50 bg-gray-900 shadow-2xl overflow-hidden border border-gray-700 select-none ${
+            callPopupMode === 'max'
+              ? 'inset-0 rounded-none'
+              : callPopupMode === 'mini'
+              ? 'rounded-full'
+              : 'rounded-2xl'
+          }`}
+          style={
+            callPopupMode === 'max'
+              ? {}
+              : callPopupPos.x || callPopupPos.y
+              ? { left: callPopupPos.x, top: callPopupPos.y }
+              : { bottom: 24, right: 24 }
+          }
+        >
+          {/* Mini: green circle with participant count */}
+          {callPopupMode === 'mini' && (
+            <div
+              className="w-14 h-14 bg-green-500 rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing"
+              onMouseDown={onDragStart}
+              onClick={() => setCallPopupMode('normal')}
+            >
+              <span className="text-white font-bold text-sm">{Object.keys(groupCallParticipants).length}</span>
+            </div>
+          )}
+
+          {/* Normal */}
+          {callPopupMode === 'normal' && (
+            <div className="w-80">
+              <div className="h-1 bg-gradient-to-r from-green-400 to-teal-500 cursor-grab active:cursor-grabbing" onMouseDown={onDragStart} />
+              <div className="flex items-center justify-between px-3 pt-2 cursor-grab active:cursor-grabbing" onMouseDown={onDragStart}>
+                <div>
+                  <p className="text-green-400 text-[10px] font-semibold uppercase tracking-wider">Group Call</p>
+                  <h4 className="text-white font-semibold text-sm">{groupCallInfo.groupName || 'Group Call'}</h4>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-gray-400 text-xs font-mono">{formatDuration(callDuration)}</span>
+                  <button onClick={() => setCallPopupMode('mini')} className="w-5 h-5 rounded-full bg-yellow-500 hover:bg-yellow-400 flex items-center justify-center text-[9px] text-yellow-900 font-bold" title="Minimize">−</button>
+                  <button onClick={() => setCallPopupMode('max')} className="w-5 h-5 rounded-full bg-green-500 hover:bg-green-400 flex items-center justify-center text-[9px] text-green-900 font-bold" title="Maximize">⤢</button>
+                </div>
+              </div>
+              <div className="px-3 py-2">
+                <div className="flex flex-wrap gap-1.5">
+                  <div className="flex items-center gap-1.5 bg-gray-800 rounded-full pl-1 pr-2.5 py-0.5">
+                    <div className="w-5 h-5 bg-gradient-to-br from-blue-500 to-purple-600 rounded-full flex items-center justify-center text-white text-[9px] font-bold">{me?.username?.[0]?.toUpperCase()}</div>
+                    <span className="text-white text-[11px]">You</span>
+                  </div>
+                  {Object.entries(groupCallParticipants).filter(([uid]) => String(uid) !== String(me?.id)).map(([uid, info]) => (
+                    <div key={uid} className="flex items-center gap-1.5 bg-gray-800 rounded-full pl-1 pr-2.5 py-0.5">
+                      <div className={`w-5 h-5 rounded-full flex items-center justify-center text-white text-[9px] font-bold ${info.status === 'connected' ? 'bg-gradient-to-br from-green-400 to-teal-500' : 'bg-gray-600'}`}>{info.username?.[0]?.toUpperCase()}</div>
+                      <span className="text-white text-[11px]">{info.username}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="px-3 pb-3 flex items-center justify-center gap-2">
+                <button onClick={toggleMute} className={`w-9 h-9 rounded-full flex items-center justify-center transition ${isMuted ? 'bg-white text-gray-900' : 'bg-gray-700 hover:bg-gray-600 text-white'}`}>
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    {isMuted
+                      ? <><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" /></>
+                      : <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />}
+                  </svg>
+                </button>
+                <button onClick={leaveGroupCall} className="w-9 h-9 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center">
+                  <svg className="w-4 h-4 rotate-[135deg]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Maximized */}
+          {callPopupMode === 'max' && (
+            <div className="h-full flex flex-col bg-gradient-to-b from-gray-900 to-gray-800">
+              <div className="flex items-center justify-between px-6 pt-6">
+                <div>
+                  <p className="text-green-400 text-sm font-semibold uppercase tracking-wider">Group Call</p>
+                  <h2 className="text-white text-2xl font-bold">{groupCallInfo.groupName || 'Group Call'}</h2>
+                  <p className="text-gray-400 text-sm mt-1">{formatDuration(callDuration)}</p>
+                </div>
+                <div className="flex gap-2">
+                  <button onClick={() => setCallPopupMode('mini')} className="w-7 h-7 rounded-full bg-yellow-500 hover:bg-yellow-400 flex items-center justify-center text-sm text-yellow-900 font-bold">−</button>
+                  <button onClick={() => setCallPopupMode('normal')} className="w-7 h-7 rounded-full bg-green-500 hover:bg-green-400 flex items-center justify-center text-sm text-green-900 font-bold">⤡</button>
+                </div>
+              </div>
+              <div className="flex-1 flex items-center justify-center px-8">
+                <div className="flex flex-wrap justify-center gap-6 max-w-2xl">
+                  <div className="flex flex-col items-center gap-2">
+                    <div className="w-20 h-20 bg-gradient-to-br from-blue-500 to-purple-600 rounded-full flex items-center justify-center text-white text-2xl font-bold">{me?.username?.[0]?.toUpperCase()}</div>
+                    <span className="text-white text-sm font-medium">You</span>
+                  </div>
+                  {Object.entries(groupCallParticipants).filter(([uid]) => String(uid) !== String(me?.id)).map(([uid, info]) => (
+                    <div key={uid} className="flex flex-col items-center gap-2">
+                      <div className={`w-20 h-20 rounded-full flex items-center justify-center text-white text-2xl font-bold ${info.status === 'connected' ? 'bg-gradient-to-br from-green-400 to-teal-500' : 'bg-gray-600'}`}>{info.username?.[0]?.toUpperCase()}</div>
+                      <span className="text-white text-sm font-medium">{info.username}</span>
+                      <span className={`text-xs ${info.status === 'connected' ? 'text-green-400' : 'text-gray-500'}`}>{info.status === 'connected' ? 'Connected' : 'Ringing...'}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="flex justify-center gap-6 pb-12">
+                <button onClick={toggleMute} className={`w-14 h-14 rounded-full flex items-center justify-center transition ${isMuted ? 'bg-white text-gray-900' : 'bg-gray-600 hover:bg-gray-500 text-white'}`}>
+                  <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    {isMuted
+                      ? <><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" /></>
+                      : <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />}
+                  </svg>
+                </button>
+                <button onClick={leaveGroupCall} className="w-16 h-16 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center shadow-lg shadow-red-500/30">
+                  <svg className="w-8 h-8 rotate-[135deg]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
