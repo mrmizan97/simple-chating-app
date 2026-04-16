@@ -39,6 +39,9 @@ export default function ChatApp() {
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupDesc, setNewGroupDesc] = useState('');
   const [newGroupMembers, setNewGroupMembers] = useState([]);
+  const [sending, setSending] = useState(false);
+  const [addingMembers, setAddingMembers] = useState(false);
+  const [creatingGroup, setCreatingGroup] = useState(false);
 
   const socketRef = useRef(null);
   const messagesEndRef = useRef(null);
@@ -287,7 +290,8 @@ export default function ChatApp() {
 
   // ─── Send message ───────────────────────────────────────────────────────
   const send = useCallback(async () => {
-    if (!draft.trim() || !active || !token) return;
+    if (!draft.trim() || !active || !token || sending) return;
+    setSending(true);
     const body =
       active.kind === 'user'
         ? { content: draft.trim(), receiverId: active.id }
@@ -309,8 +313,11 @@ export default function ChatApp() {
         );
         setDraft('');
       }
-    } catch {}
-  }, [draft, active, token]);
+    } catch {
+    } finally {
+      setSending(false);
+    }
+  }, [draft, active, token, sending]);
 
   const handleKeyPress = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -343,7 +350,8 @@ export default function ChatApp() {
   }, [active]);
 
   const addMembers = async () => {
-    if (!active || active.kind !== 'group' || addMemberSelection.length === 0) return;
+    if (!active || active.kind !== 'group' || addMemberSelection.length === 0 || addingMembers) return;
+    setAddingMembers(true);
     try {
       const r = await fetch(`${API_URL}/api/auth/groups/${active.id}/members`, {
         method: 'POST',
@@ -363,11 +371,14 @@ export default function ChatApp() {
       }
     } catch {
       alert('Network error');
+    } finally {
+      setAddingMembers(false);
     }
   };
 
   const createGroup = async () => {
-    if (!newGroupName.trim()) return;
+    if (!newGroupName.trim() || creatingGroup) return;
+    setCreatingGroup(true);
     try {
       const r = await fetch(`${API_URL}/api/auth/groups`, {
         method: 'POST',
@@ -423,6 +434,8 @@ export default function ChatApp() {
       }
     } catch {
       alert('Network error');
+    } finally {
+      setCreatingGroup(false);
     }
   };
 
@@ -812,10 +825,10 @@ export default function ChatApp() {
                 />
                 <button
                   onClick={send}
-                  disabled={!draft.trim()}
+                  disabled={!draft.trim() || sending}
                   className="px-6 py-3 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-full font-semibold hover:shadow-lg transition disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  Send
+                  {sending ? 'Sending...' : 'Send'}
                 </button>
               </div>
             </div>
@@ -877,10 +890,10 @@ export default function ChatApp() {
               </button>
               <button
                 onClick={addMembers}
-                disabled={addMemberSelection.length === 0}
+                disabled={addMemberSelection.length === 0 || addingMembers}
                 className="px-4 py-2 text-sm text-white bg-gradient-to-r from-blue-500 to-purple-600 rounded-lg disabled:opacity-50"
               >
-                Add ({addMemberSelection.length})
+                {addingMembers ? 'Adding...' : `Add (${addMemberSelection.length})`}
               </button>
             </div>
           </div>
@@ -1010,10 +1023,10 @@ export default function ChatApp() {
               </button>
               <button
                 onClick={createGroup}
-                disabled={!newGroupName.trim()}
+                disabled={!newGroupName.trim() || creatingGroup}
                 className="px-4 py-2 text-sm text-white bg-gradient-to-r from-green-500 to-teal-600 rounded-lg disabled:opacity-50"
               >
-                Create
+                {creatingGroup ? 'Creating...' : 'Create'}
               </button>
             </div>
           </div>
