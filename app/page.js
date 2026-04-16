@@ -43,10 +43,22 @@ export default function ChatApp() {
   const [addingMembers, setAddingMembers] = useState(false);
   const [creatingGroup, setCreatingGroup] = useState(false);
 
+  // ─── Call state ─────────────────────────────────────────────────────────
+  const [callState, setCallState] = useState('idle'); // idle | outgoing | incoming | active
+  const [callPeer, setCallPeer] = useState(null); // { id, name }
+  const [callType, setCallType] = useState('audio');
+  const [isMuted, setIsMuted] = useState(false);
+  const [callDuration, setCallDuration] = useState(0);
+
   const socketRef = useRef(null);
   const messagesEndRef = useRef(null);
   const activeRef = useRef(null);
   const meRef = useRef(null);
+  const peerConnectionRef = useRef(null);
+  const localStreamRef = useRef(null);
+  const remoteAudioRef = useRef(null);
+  const callTimerRef = useRef(null);
+  const iceCandidateQueue = useRef([]);
 
   useEffect(() => {
     activeRef.current = active;
@@ -68,6 +80,170 @@ export default function ChatApp() {
     if (typeof document === 'undefined') return;
     document.title = totalUnread > 0 ? `(${totalUnread}) Chat` : 'Chat';
   }, [totalUnread]);
+
+  // ─── WebRTC helpers ─────────────────────────────────────────────────────
+  const ICE_SERVERS = {
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+    ],
+  };
+
+  const cleanupCall = useCallback(() => {
+    if (peerConnectionRef.current) {
+      peerConnectionRef.current.close();
+      peerConnectionRef.current = null;
+    }
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+    if (callTimerRef.current) {
+      clearInterval(callTimerRef.current);
+      callTimerRef.current = null;
+    }
+    iceCandidateQueue.current = [];
+    setCallState('idle');
+    setCallPeer(null);
+    setIsMuted(false);
+    setCallDuration(0);
+  }, []);
+
+  const startCallTimer = useCallback(() => {
+    setCallDuration(0);
+    callTimerRef.current = setInterval(() => {
+      setCallDuration((d) => d + 1);
+    }, 1000);
+  }, []);
+
+  const formatDuration = (s) => {
+    const m = Math.floor(s / 60);
+    const sec = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  };
+
+  const createPeerConnection = useCallback(
+    (peerId) => {
+      const pc = new RTCPeerConnection(ICE_SERVERS);
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate && socketRef.current) {
+          socketRef.current.emit('ice_candidate', {
+            to: peerId,
+            candidate: e.candidate,
+          });
+        }
+      };
+
+      pc.ontrack = (e) => {
+        if (remoteAudioRef.current) {
+          remoteAudioRef.current.srcObject = e.streams[0];
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+          cleanupCall();
+        }
+      };
+
+      peerConnectionRef.current = pc;
+      return pc;
+    },
+    [cleanupCall]
+  );
+
+  // ─── Start outgoing call ────────────────────────────────────────────────
+  const startCall = useCallback(
+    async (peerId, peerName, type = 'audio') => {
+      if (callState !== 'idle' || !socketRef.current) return;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        localStreamRef.current = stream;
+
+        const pc = createPeerConnection(peerId);
+        stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+
+        setCallState('outgoing');
+        setCallPeer({ id: peerId, name: peerName });
+        setCallType(type);
+
+        socketRef.current.emit('call_request', {
+          to: peerId,
+          offer,
+          callerName: meRef.current?.username,
+          callType: type,
+        });
+      } catch (err) {
+        console.error('Failed to start call:', err);
+        cleanupCall();
+      }
+    },
+    [callState, createPeerConnection, cleanupCall]
+  );
+
+  // ─── Accept incoming call ───────────────────────────────────────────────
+  const acceptCall = useCallback(
+    async (peerId, offer) => {
+      if (!socketRef.current) return;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        localStreamRef.current = stream;
+
+        const pc = createPeerConnection(peerId);
+        stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+
+        await pc.setRemoteDescription(new RTCSessionDescription(offer));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+
+        // Flush queued ICE candidates
+        for (const c of iceCandidateQueue.current) {
+          await pc.addIceCandidate(new RTCIceCandidate(c));
+        }
+        iceCandidateQueue.current = [];
+
+        setCallState('active');
+        startCallTimer();
+
+        socketRef.current.emit('call_accepted', { to: peerId, answer });
+      } catch (err) {
+        console.error('Failed to accept call:', err);
+        cleanupCall();
+      }
+    },
+    [createPeerConnection, cleanupCall, startCallTimer]
+  );
+
+  const rejectCall = useCallback(
+    (peerId) => {
+      if (socketRef.current) {
+        socketRef.current.emit('call_rejected', { to: peerId });
+      }
+      cleanupCall();
+    },
+    [cleanupCall]
+  );
+
+  const endCall = useCallback(() => {
+    if (callPeer && socketRef.current) {
+      socketRef.current.emit('call_end', { to: callPeer.id });
+    }
+    cleanupCall();
+  }, [callPeer, cleanupCall]);
+
+  const toggleMute = useCallback(() => {
+    if (localStreamRef.current) {
+      const track = localStreamRef.current.getAudioTracks()[0];
+      if (track) {
+        track.enabled = !track.enabled;
+        setIsMuted(!track.enabled);
+      }
+    }
+  }, []);
 
   // ─── Restore session ────────────────────────────────────────────────────
   useEffect(() => {
@@ -149,6 +325,63 @@ export default function ChatApp() {
           body: msg.content,
         });
       }
+    });
+
+    // ─── Call signaling listeners ─────────────────────────────────────────
+    socket.on('incoming_call', ({ from, callerName, offer, callType: ct }) => {
+      setCallState('incoming');
+      setCallPeer({ id: from, name: callerName, offer });
+      setCallType(ct || 'audio');
+    });
+
+    socket.on('call_accepted', async ({ from, answer }) => {
+      const pc = peerConnectionRef.current;
+      if (pc) {
+        await pc.setRemoteDescription(new RTCSessionDescription(answer));
+        for (const c of iceCandidateQueue.current) {
+          await pc.addIceCandidate(new RTCIceCandidate(c));
+        }
+        iceCandidateQueue.current = [];
+        setCallState('active');
+        setCallDuration(0);
+        callTimerRef.current = setInterval(() => setCallDuration((d) => d + 1), 1000);
+      }
+    });
+
+    socket.on('call_rejected', () => {
+      if (peerConnectionRef.current) peerConnectionRef.current.close();
+      peerConnectionRef.current = null;
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((t) => t.stop());
+        localStreamRef.current = null;
+      }
+      setCallState('idle');
+      setCallPeer(null);
+    });
+
+    socket.on('ice_candidate', async ({ candidate }) => {
+      const pc = peerConnectionRef.current;
+      if (pc && pc.remoteDescription) {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } else {
+        iceCandidateQueue.current.push(candidate);
+      }
+    });
+
+    socket.on('call_ended', () => {
+      if (peerConnectionRef.current) peerConnectionRef.current.close();
+      peerConnectionRef.current = null;
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((t) => t.stop());
+        localStreamRef.current = null;
+      }
+      if (callTimerRef.current) clearInterval(callTimerRef.current);
+      callTimerRef.current = null;
+      iceCandidateQueue.current = [];
+      setCallState('idle');
+      setCallPeer(null);
+      setIsMuted(false);
+      setCallDuration(0);
     });
 
     return () => {
@@ -708,6 +941,19 @@ export default function ChatApp() {
                     : 'Group chat'}
                 </p>
               </div>
+              {/* Audio call button */}
+              {active.kind === 'user' && (
+                <button
+                  onClick={() => startCall(active.id, active.name, 'audio')}
+                  disabled={callState !== 'idle'}
+                  className="p-2.5 rounded-full bg-green-500 hover:bg-green-600 text-white transition disabled:opacity-50 disabled:cursor-not-allowed"
+                  title="Audio call"
+                >
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                  </svg>
+                </button>
+              )}
               {active.kind === 'group' && (
                 <div className="flex gap-2">
                   <button
@@ -894,6 +1140,116 @@ export default function ChatApp() {
                 className="px-4 py-2 text-sm text-white bg-gradient-to-r from-blue-500 to-purple-600 rounded-lg disabled:opacity-50"
               >
                 {addingMembers ? 'Adding...' : `Add (${addMemberSelection.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Hidden remote audio element */}
+      <audio ref={remoteAudioRef} autoPlay />
+
+      {/* ─── Outgoing Call ─────────────────────────────────────────────── */}
+      {callState === 'outgoing' && callPeer && (
+        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50">
+          <div className="bg-white rounded-3xl shadow-2xl p-8 w-80 text-center">
+            <div className="w-20 h-20 mx-auto mb-4 bg-gradient-to-br from-green-400 to-green-600 rounded-full flex items-center justify-center">
+              <svg className="w-10 h-10 text-white animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+              </svg>
+            </div>
+            <h3 className="text-lg font-semibold text-gray-800 mb-1">Calling...</h3>
+            <p className="text-gray-500 mb-6">{callPeer.name}</p>
+            <div className="flex justify-center">
+              <button
+                onClick={endCall}
+                className="w-14 h-14 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center transition"
+              >
+                <svg className="w-7 h-7 rotate-[135deg]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ─── Incoming Call ──────────────────────────────────────────────── */}
+      {callState === 'incoming' && callPeer && (
+        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50">
+          <div className="bg-white rounded-3xl shadow-2xl p-8 w-80 text-center">
+            <div className="w-20 h-20 mx-auto mb-4 bg-gradient-to-br from-blue-400 to-purple-600 rounded-full flex items-center justify-center animate-bounce">
+              <svg className="w-10 h-10 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+              </svg>
+            </div>
+            <h3 className="text-lg font-semibold text-gray-800 mb-1">Incoming Call</h3>
+            <p className="text-gray-500 mb-6">{callPeer.name}</p>
+            <div className="flex justify-center gap-6">
+              <button
+                onClick={() => rejectCall(callPeer.id)}
+                className="w-14 h-14 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center transition"
+              >
+                <svg className="w-7 h-7 rotate-[135deg]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                </svg>
+              </button>
+              <button
+                onClick={() => acceptCall(callPeer.id, callPeer.offer)}
+                className="w-14 h-14 rounded-full bg-green-500 hover:bg-green-600 text-white flex items-center justify-center transition"
+              >
+                <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ─── Active Call Bar ────────────────────────────────────────────── */}
+      {callState === 'active' && callPeer && (
+        <div className="fixed top-0 left-0 right-0 z-50 bg-gradient-to-r from-green-500 to-green-600 text-white shadow-lg">
+          <div className="max-w-7xl mx-auto px-6 py-3 flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 bg-white/20 rounded-full flex items-center justify-center">
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                </svg>
+              </div>
+              <div>
+                <span className="font-semibold">{callPeer.name}</span>
+                <span className="mx-2 text-white/60">|</span>
+                <span className="text-sm text-white/80">{formatDuration(callDuration)}</span>
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                onClick={toggleMute}
+                className={`w-10 h-10 rounded-full flex items-center justify-center transition ${
+                  isMuted ? 'bg-red-500 hover:bg-red-600' : 'bg-white/20 hover:bg-white/30'
+                }`}
+                title={isMuted ? 'Unmute' : 'Mute'}
+              >
+                {isMuted ? (
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" />
+                  </svg>
+                ) : (
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
+                  </svg>
+                )}
+              </button>
+              <button
+                onClick={endCall}
+                className="w-10 h-10 rounded-full bg-red-500 hover:bg-red-600 flex items-center justify-center transition"
+                title="End call"
+              >
+                <svg className="w-5 h-5 rotate-[135deg]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                </svg>
               </button>
             </div>
           </div>

@@ -93,6 +93,76 @@ io.on('connection', async (socket) => {
     socket.broadcast.emit('typing', username);
   });
 
+  // ─── Audio/Video Call Signaling ──────────────────────────────────────────
+  socket.on('call_request', ({ to, offer, callerName, callType }) => {
+    io.to(`user_${to}`).emit('incoming_call', {
+      from: socket.user.id,
+      callerName: callerName || socket.user.username,
+      offer,
+      callType: callType || 'audio',
+    });
+  });
+
+  socket.on('call_accepted', ({ to, answer }) => {
+    io.to(`user_${to}`).emit('call_accepted', {
+      from: socket.user.id,
+      answer,
+    });
+  });
+
+  socket.on('call_rejected', ({ to }) => {
+    io.to(`user_${to}`).emit('call_rejected', {
+      from: socket.user.id,
+    });
+  });
+
+  socket.on('ice_candidate', ({ to, candidate }) => {
+    io.to(`user_${to}`).emit('ice_candidate', {
+      from: socket.user.id,
+      candidate,
+    });
+  });
+
+  socket.on('call_end', ({ to }) => {
+    io.to(`user_${to}`).emit('call_ended', {
+      from: socket.user.id,
+    });
+  });
+
+  // ─── Group Call Signaling ────────────────────────────────────────────────
+  socket.on('group_call_request', ({ groupId, offer, callerName, callType }) => {
+    socket.to(`group_${groupId}`).emit('incoming_group_call', {
+      from: socket.user.id,
+      callerName: callerName || socket.user.username,
+      groupId,
+      offer,
+      callType: callType || 'audio',
+    });
+  });
+
+  socket.on('group_call_accepted', ({ to, groupId, answer }) => {
+    io.to(`user_${to}`).emit('group_call_accepted', {
+      from: socket.user.id,
+      groupId,
+      answer,
+    });
+  });
+
+  socket.on('group_ice_candidate', ({ to, candidate, groupId }) => {
+    io.to(`user_${to}`).emit('group_ice_candidate', {
+      from: socket.user.id,
+      candidate,
+      groupId,
+    });
+  });
+
+  socket.on('group_call_end', ({ groupId }) => {
+    socket.to(`group_${groupId}`).emit('group_call_ended', {
+      from: socket.user.id,
+      groupId,
+    });
+  });
+
   // Handle disconnection
   socket.on('disconnect', () => {
     const username = users.get(socket.id);
