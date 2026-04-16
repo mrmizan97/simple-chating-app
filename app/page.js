@@ -104,6 +104,8 @@ export default function ChatApp() {
   const peerConnectionRef = useRef(null);
   const localStreamRef = useRef(null);
   const remoteAudioRef = useRef(null);
+  const localVideoRef = useRef(null);
+  const remoteVideoRef = useRef(null);
   const callTimerRef = useRef(null);
   const iceCandidateQueue = useRef([]);
 
@@ -135,6 +137,21 @@ export default function ChatApp() {
   }, [totalUnread]);
 
   // ─── WebRTC helpers ─────────────────────────────────────────────────────
+  // ─── Bind video streams to elements when they mount ────────────────────
+  const [remoteStream, setRemoteStream] = useState(null);
+
+  useEffect(() => {
+    if (localVideoRef.current && localStreamRef.current && callType === 'video') {
+      localVideoRef.current.srcObject = localStreamRef.current;
+    }
+  }, [callState, callPopupMode, callType]);
+
+  useEffect(() => {
+    if (remoteVideoRef.current && remoteStream && callType === 'video') {
+      remoteVideoRef.current.srcObject = remoteStream;
+    }
+  }, [callState, callPopupMode, callType, remoteStream]);
+
   const ICE_SERVERS = {
     iceServers: [
       { urls: 'stun:stun.l.google.com:19302' },
@@ -160,6 +177,7 @@ export default function ChatApp() {
     setCallPeer(null);
     setIsMuted(false);
     setCallDuration(0);
+    setRemoteStream(null);
   }, []);
 
   const startCallTimer = useCallback(() => {
@@ -189,9 +207,10 @@ export default function ChatApp() {
       };
 
       pc.ontrack = (e) => {
-        if (remoteAudioRef.current) {
-          remoteAudioRef.current.srcObject = e.streams[0];
-        }
+        const stream = e.streams[0];
+        setRemoteStream(stream);
+        if (remoteVideoRef.current) remoteVideoRef.current.srcObject = stream;
+        if (remoteAudioRef.current) remoteAudioRef.current.srcObject = stream;
       };
 
       pc.onconnectionstatechange = () => {
@@ -211,7 +230,19 @@ export default function ChatApp() {
     async (peerId, peerName, type = 'audio') => {
       if (callState !== 'idle' || !socketRef.current) return;
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        const isVideo = type === 'video';
+        let stream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: isVideo });
+        } catch (mediaErr) {
+          if (isVideo) {
+            alert('Camera not found. Falling back to audio call.');
+            type = 'audio';
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          } else {
+            throw mediaErr;
+          }
+        }
         localStreamRef.current = stream;
 
         const pc = createPeerConnection(peerId);
@@ -243,7 +274,17 @@ export default function ChatApp() {
     async (peerId, offer) => {
       if (!socketRef.current) return;
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        const isVideo = callType === 'video';
+        let stream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: isVideo });
+        } catch (mediaErr) {
+          if (isVideo) {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          } else {
+            throw mediaErr;
+          }
+        }
         localStreamRef.current = stream;
 
         const pc = createPeerConnection(peerId);
@@ -344,13 +385,17 @@ export default function ChatApp() {
     };
 
     pc.ontrack = (e) => {
+      const stream = e.streams[0];
+      const hasVideo = stream.getVideoTracks().length > 0;
       if (!groupAudiosRef.current[peerId]) {
-        const audio = document.createElement('audio');
-        audio.autoplay = true;
-        document.body.appendChild(audio);
-        groupAudiosRef.current[peerId] = audio;
+        const el = document.createElement(hasVideo ? 'video' : 'audio');
+        el.autoplay = true;
+        if (hasVideo) el.playsInline = true;
+        el.style.display = 'none';
+        document.body.appendChild(el);
+        groupAudiosRef.current[peerId] = el;
       }
-      groupAudiosRef.current[peerId].srcObject = e.streams[0];
+      groupAudiosRef.current[peerId].srcObject = stream;
     };
 
     pc.onconnectionstatechange = () => {
@@ -378,7 +423,16 @@ export default function ChatApp() {
     async (groupId, groupName) => {
       if (groupCallState !== 'idle' || callState !== 'idle' || !socketRef.current) return;
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        let stream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: callType === 'video' });
+        } catch (mediaErr) {
+          if (callType === 'video') {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          } else {
+            throw mediaErr;
+          }
+        }
         groupStreamRef.current = stream;
 
         setGroupCallState('active');
@@ -418,7 +472,16 @@ export default function ChatApp() {
     async (groupId, groupName) => {
       if (groupCallState !== 'idle' || callState !== 'idle' || !socketRef.current) return;
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        let stream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: callType === 'video' });
+        } catch (mediaErr) {
+          if (callType === 'video') {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          } else {
+            throw mediaErr;
+          }
+        }
         groupStreamRef.current = stream;
 
         setGroupCallState('active');
@@ -1244,18 +1307,30 @@ export default function ChatApp() {
                     : 'Group chat'}
                 </p>
               </div>
-              {/* Audio call button */}
+              {/* Audio + Video call buttons */}
               {active.kind === 'user' && (
-                <button
-                  onClick={() => startCall(active.id, active.name, 'audio')}
-                  disabled={callState !== 'idle'}
-                  className="p-2.5 rounded-full bg-green-500 hover:bg-green-600 text-white transition disabled:opacity-50 disabled:cursor-not-allowed"
-                  title="Audio call"
-                >
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
-                  </svg>
-                </button>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => startCall(active.id, active.name, 'video')}
+                    disabled={callState !== 'idle'}
+                    className="p-2.5 rounded-full bg-blue-500 hover:bg-blue-600 text-white transition disabled:opacity-50 disabled:cursor-not-allowed"
+                    title="Video call"
+                  >
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                    </svg>
+                  </button>
+                  <button
+                    onClick={() => startCall(active.id, active.name, 'audio')}
+                    disabled={callState !== 'idle'}
+                    className="p-2.5 rounded-full bg-green-500 hover:bg-green-600 text-white transition disabled:opacity-50 disabled:cursor-not-allowed"
+                    title="Audio call"
+                  >
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                    </svg>
+                  </button>
+                </div>
               )}
               {active.kind === 'group' && (
                 <div className="flex gap-2">
@@ -1267,16 +1342,28 @@ export default function ChatApp() {
                       Join Call
                     </button>
                   ) : (
-                    <button
-                      onClick={() => startGroupCall(active.id, active.name)}
-                      disabled={callState !== 'idle' || groupCallState !== 'idle'}
-                      className="p-2.5 rounded-full bg-green-500 hover:bg-green-600 text-white transition disabled:opacity-50 disabled:cursor-not-allowed"
-                      title="Start group call"
-                    >
-                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
-                      </svg>
-                    </button>
+                    <>
+                      <button
+                        onClick={() => { setCallType('video'); startGroupCall(active.id, active.name); }}
+                        disabled={callState !== 'idle' || groupCallState !== 'idle'}
+                        className="p-2.5 rounded-full bg-blue-500 hover:bg-blue-600 text-white transition disabled:opacity-50 disabled:cursor-not-allowed"
+                        title="Group video call"
+                      >
+                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                        </svg>
+                      </button>
+                      <button
+                        onClick={() => { setCallType('audio'); startGroupCall(active.id, active.name); }}
+                        disabled={callState !== 'idle' || groupCallState !== 'idle'}
+                        className="p-2.5 rounded-full bg-green-500 hover:bg-green-600 text-white transition disabled:opacity-50 disabled:cursor-not-allowed"
+                        title="Group audio call"
+                      >
+                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                        </svg>
+                      </button>
+                    </>
                   )}
                   <button
                     onClick={() => {
@@ -1468,8 +1555,8 @@ export default function ChatApp() {
         </div>
       )}
 
-      {/* Hidden remote audio element */}
-      <audio ref={remoteAudioRef} autoPlay />
+      {/* Hidden remote audio (for audio-only calls) */}
+      <audio ref={remoteAudioRef} autoPlay className="hidden" />
 
       {/* ─── Outgoing Call Popup ──────────────────────────────────────── */}
       {callState === 'outgoing' && callPeer && (
@@ -1483,7 +1570,7 @@ export default function ChatApp() {
             </div>
             <div className="flex-1 min-w-0">
               <p className="text-white font-semibold truncate">{callPeer.name}</p>
-              <p className="text-gray-400 text-sm">Calling...</p>
+              <p className="text-gray-400 text-sm">{callType === 'video' ? 'Video calling...' : 'Calling...'}</p>
             </div>
             <button
               onClick={endCall}
@@ -1510,7 +1597,7 @@ export default function ChatApp() {
               </div>
               <div className="flex-1 min-w-0">
                 <p className="text-white font-semibold truncate">{callPeer.name}</p>
-                <p className="text-gray-400 text-sm">Incoming call...</p>
+                <p className="text-gray-400 text-sm">Incoming {callType} call...</p>
               </div>
             </div>
             <div className="flex gap-3 mt-4">
@@ -1563,23 +1650,33 @@ export default function ChatApp() {
 
           {/* Normal */}
           {callPopupMode === 'normal' && (
-            <div className="w-72">
+            <div className={callType === 'video' ? 'w-80' : 'w-72'}>
               <div
                 className="h-1 bg-gradient-to-r from-green-400 to-green-600 cursor-grab active:cursor-grabbing"
                 onMouseDown={onDragStart}
               />
-              {/* Window controls */}
               <div className="flex items-center justify-end gap-1 px-2 pt-2 cursor-grab active:cursor-grabbing" onMouseDown={onDragStart}>
                 <button onClick={() => setCallPopupMode('mini')} className="w-5 h-5 rounded-full bg-yellow-500 hover:bg-yellow-400 flex items-center justify-center text-[9px] text-yellow-900 font-bold" title="Minimize">−</button>
                 <button onClick={() => setCallPopupMode('max')} className="w-5 h-5 rounded-full bg-green-500 hover:bg-green-400 flex items-center justify-center text-[9px] text-green-900 font-bold" title="Maximize">⤢</button>
               </div>
-              <div className="p-4 pt-2 flex items-center gap-3">
-                <div className="w-10 h-10 bg-gradient-to-br from-purple-400 to-pink-500 rounded-full flex items-center justify-center text-white font-bold text-sm flex-shrink-0">
-                  {callPeer.name?.[0]?.toUpperCase() || '?'}
+              {callType === 'video' && (
+                <div className="relative mx-3 mt-2 rounded-lg overflow-hidden bg-black" style={{ aspectRatio: '16/9' }}>
+                  <video ref={remoteVideoRef} autoPlay playsInline className="w-full h-full object-cover" />
+                  <video ref={localVideoRef} autoPlay playsInline muted className="absolute bottom-2 right-2 w-20 h-15 rounded-md object-cover border-2 border-white/30" />
+                  <div className="absolute top-2 left-2 bg-black/60 rounded px-2 py-0.5">
+                    <span className="text-white text-xs font-mono">{formatDuration(callDuration)}</span>
+                  </div>
                 </div>
+              )}
+              <div className="p-4 pt-2 flex items-center gap-3">
+                {callType !== 'video' && (
+                  <div className="w-10 h-10 bg-gradient-to-br from-purple-400 to-pink-500 rounded-full flex items-center justify-center text-white font-bold text-sm flex-shrink-0">
+                    {callPeer.name?.[0]?.toUpperCase() || '?'}
+                  </div>
+                )}
                 <div className="flex-1 min-w-0">
                   <p className="text-white font-semibold text-sm truncate">{callPeer.name}</p>
-                  <p className="text-green-400 text-xs font-mono">{formatDuration(callDuration)}</p>
+                  {callType !== 'video' && <p className="text-green-400 text-xs font-mono">{formatDuration(callDuration)}</p>}
                 </div>
                 <button onClick={toggleMute} className={`w-8 h-8 rounded-full flex items-center justify-center transition ${isMuted ? 'bg-white text-gray-900' : 'bg-gray-700 hover:bg-gray-600 text-white'}`}>
                   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1599,18 +1696,29 @@ export default function ChatApp() {
 
           {/* Maximized: full-screen */}
           {callPopupMode === 'max' && (
-            <div className="h-full flex flex-col bg-gradient-to-b from-gray-900 to-gray-800">
-              <div className="flex items-center justify-end gap-1 px-4 pt-4">
+            <div className="h-full flex flex-col bg-gradient-to-b from-gray-900 to-gray-800 relative">
+              <div className="absolute top-4 right-4 z-10 flex gap-1">
                 <button onClick={() => setCallPopupMode('mini')} className="w-6 h-6 rounded-full bg-yellow-500 hover:bg-yellow-400 flex items-center justify-center text-xs text-yellow-900 font-bold" title="Minimize">−</button>
                 <button onClick={() => setCallPopupMode('normal')} className="w-6 h-6 rounded-full bg-green-500 hover:bg-green-400 flex items-center justify-center text-xs text-green-900 font-bold" title="Restore">⤡</button>
               </div>
-              <div className="flex-1 flex flex-col items-center justify-center gap-4">
-                <div className="w-24 h-24 bg-gradient-to-br from-purple-400 to-pink-500 rounded-full flex items-center justify-center text-white text-3xl font-bold">
-                  {callPeer.name?.[0]?.toUpperCase() || '?'}
+              {callType === 'video' ? (
+                <div className="flex-1 relative bg-black">
+                  <video ref={remoteVideoRef} autoPlay playsInline className="w-full h-full object-contain" />
+                  <video ref={localVideoRef} autoPlay playsInline muted className="absolute bottom-4 right-4 w-40 rounded-lg object-cover border-2 border-white/30" style={{ aspectRatio: '4/3' }} />
+                  <div className="absolute top-4 left-4 bg-black/60 rounded-lg px-3 py-1">
+                    <p className="text-white font-semibold">{callPeer.name}</p>
+                    <p className="text-green-400 text-sm font-mono">{formatDuration(callDuration)}</p>
+                  </div>
                 </div>
-                <h2 className="text-white text-2xl font-bold">{callPeer.name}</h2>
-                <p className="text-green-400 font-mono">{formatDuration(callDuration)}</p>
-              </div>
+              ) : (
+                <div className="flex-1 flex flex-col items-center justify-center gap-4">
+                  <div className="w-24 h-24 bg-gradient-to-br from-purple-400 to-pink-500 rounded-full flex items-center justify-center text-white text-3xl font-bold">
+                    {callPeer.name?.[0]?.toUpperCase() || '?'}
+                  </div>
+                  <h2 className="text-white text-2xl font-bold">{callPeer.name}</h2>
+                  <p className="text-green-400 font-mono">{formatDuration(callDuration)}</p>
+                </div>
+              )}
               <div className="flex justify-center gap-6 pb-12">
                 <button onClick={toggleMute} className={`w-14 h-14 rounded-full flex items-center justify-center transition ${isMuted ? 'bg-white text-gray-900' : 'bg-gray-600 hover:bg-gray-500 text-white'}`}>
                   <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
