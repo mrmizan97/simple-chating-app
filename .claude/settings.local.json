@@ -10,7 +10,8 @@
       "Bash(taskkill //F //PID 21728)",
       "Bash(npm ls *)",
       "Bash(npm install *)",
-      "Bash(npx sequelize-cli *)"
+      "Bash(npx sequelize-cli *)",
+      "Bash(npm test *)"
     ]
   }
 }

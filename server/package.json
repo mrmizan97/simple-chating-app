@@ -12,7 +12,9 @@
     "migrate:undo:all": "npx sequelize-cli db:migrate:undo:all",
     "migrate:status": "npx sequelize-cli db:migrate:status",
     "seed": "npx sequelize-cli db:seed:all",
-    "migration:create": "npx sequelize-cli migration:generate --name"
+    "migration:create": "npx sequelize-cli migration:generate --name",
+    "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --forceExit --detectOpenHandles",
+    "test:watch": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --watch --forceExit --detectOpenHandles"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
@@ -26,7 +28,11 @@
     "socket.io": "^4.6.1"
   },
   "devDependencies": {
+    "@jest/globals": "^30.3.0",
+    "jest": "^30.3.0",
     "nodemon": "^3.0.1",
-    "sequelize-cli": "^6.6.5"
+    "sequelize-cli": "^6.6.5",
+    "socket.io-client": "^4.8.3",
+    "supertest": "^7.2.2"
   }
 }
