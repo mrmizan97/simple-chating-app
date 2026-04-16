@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(where openssl *)",
+      "Bash(node generate-cert.js)",
+      "Bash(node https-dev.js)",
+      "Bash(curl -k https://127.0.0.1:3443)",
+      "Bash(curl -k https://127.0.0.1:3444)",
+      "Bash(netstat -ano)",
+      "Bash(taskkill //F //PID 21728)"
+    ]
+  }
+}

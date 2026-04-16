@@ -4,7 +4,7 @@ import cors from 'cors';
 import {Server } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import dotenv from 'dotenv';
-dotenv.config(); 
+dotenv.config();
 
 import sequelize from './config/database.js';
 import authRoutes from './routes/authRoutes.js';
@@ -18,7 +18,7 @@ const server = http.createServer(app);
 // Configure CORS for Next.js //when server/client app
 const io =new Server(server, {
   cors: {
-    origin: "http://localhost:3000", // Next.js app URL
+    origin: "*",
     methods: ["GET", "POST"]
   }
 });

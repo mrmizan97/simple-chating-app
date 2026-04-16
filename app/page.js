@@ -2,7 +2,11 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { io } from 'socket.io-client';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+const API_URL = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined'
+  ? window.location.protocol === 'https:'
+    ? `https://${window.location.hostname}:3444`
+    : `http://${window.location.hostname}:3001`
+  : 'http://localhost:3001');
 
 export default function ChatApp() {
   // ─── Auth ───────────────────────────────────────────────────────────────
@@ -229,14 +233,21 @@ export default function ChatApp() {
   const startCall = useCallback(
     async (peerId, peerName, type = 'audio') => {
       if (callState !== 'idle' || !socketRef.current) return;
+      if (!navigator.mediaDevices?.getUserMedia) {
+        showToast({ kind: 'user', id: 0, title: 'Not supported', body: 'Camera/mic not available. Use HTTPS or Brave browser.' });
+        return;
+      }
       try {
         const isVideo = type === 'video';
         let stream;
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: isVideo });
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+            video: isVideo ? { facingMode: 'user' } : false,
+          });
         } catch (mediaErr) {
-          if (isVideo) {
-            alert('Camera not found. Falling back to audio call.');
+          console.warn('getUserMedia failed:', mediaErr.name, mediaErr.message);
+          if (isVideo && mediaErr.name !== 'NotAllowedError') {
             type = 'audio';
             stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
           } else {
@@ -263,10 +274,11 @@ export default function ChatApp() {
         });
       } catch (err) {
         console.error('Failed to start call:', err);
+        showToast({ kind: 'user', id: 0, title: 'Call failed', body: err.message || 'Could not start call' });
         cleanupCall();
       }
     },
-    [callState, createPeerConnection, cleanupCall]
+    [callState, createPeerConnection, cleanupCall, showToast]
   );
 
   // ─── Accept incoming call ───────────────────────────────────────────────
@@ -1051,7 +1063,7 @@ export default function ChatApp() {
   if (!token || !me) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-blue-500 via-purple-500 to-pink-500 flex items-center justify-center p-4">
-        <div className="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-md">
+        <div className="bg-white rounded-3xl shadow-2xl p-6 md:p-8 w-full max-w-md mx-4 md:mx-0">
           <div className="text-center mb-8">
             <div className="w-20 h-20 bg-gradient-to-br from-blue-500 to-purple-600 rounded-full mx-auto mb-4 flex items-center justify-center">
               <svg className="w-10 h-10 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1123,26 +1135,43 @@ export default function ChatApp() {
   const list = tab === 'users' ? users : groups;
 
   return (
-    <div className="h-screen bg-gray-100 flex">
-      {/* Sidebar */}
-      <aside className="w-80 bg-white border-r border-gray-200 flex flex-col">
+    <div className="h-[100dvh] bg-gray-100 flex">
+      {/* Sidebar — full width on mobile, fixed width on desktop. Hidden on mobile when chat is open */}
+      <aside className={`bg-white border-r border-gray-200 flex flex-col w-full md:w-80 md:flex ${active ? 'hidden md:flex' : 'flex'}`}>
         {/* User header */}
-        <div className="p-4 border-b border-gray-200 flex items-center justify-between bg-gradient-to-r from-blue-500 to-purple-600 text-white">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 bg-white/20 rounded-full flex items-center justify-center font-semibold">
+        <div className="p-3 md:p-4 border-b border-gray-200 flex items-center justify-between bg-gradient-to-r from-blue-500 to-purple-600 text-white">
+          <div className="flex items-center gap-2 md:gap-3 min-w-0">
+            <div className="w-9 h-9 md:w-10 md:h-10 bg-white/20 rounded-full flex items-center justify-center font-semibold text-sm md:text-base">
               {me.username?.[0]?.toUpperCase()}
             </div>
             <div className="min-w-0">
-              <div className="font-semibold truncate">{me.username}</div>
-              <div className="text-xs text-white/80 truncate">{me.email}</div>
+              <div className="font-semibold truncate text-sm md:text-base">{me.username}</div>
+              <div className="text-[11px] md:text-xs text-white/80 truncate">{me.email}</div>
             </div>
           </div>
-          <button
-            onClick={handleLogout}
-            className="text-xs px-3 py-1.5 bg-white/20 hover:bg-white/30 rounded-full transition"
-          >
-            Logout
-          </button>
+          <div className="flex gap-2">
+            <button
+              onClick={async () => {
+                try {
+                  const s = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+                  s.getTracks().forEach(t => t.stop());
+                  showToast({ kind: 'user', id: 0, title: 'Permissions granted', body: 'Camera and mic are ready' });
+                } catch (err) {
+                  showToast({ kind: 'user', id: 0, title: 'Permission failed', body: err.message });
+                }
+              }}
+              className="text-xs px-2 py-1.5 bg-white/20 hover:bg-white/30 rounded-full transition"
+              title="Allow camera & mic"
+            >
+              📷
+            </button>
+            <button
+              onClick={handleLogout}
+              className="text-xs px-3 py-1.5 bg-white/20 hover:bg-white/30 rounded-full transition"
+            >
+              Logout
+            </button>
+          </div>
         </div>
 
         {/* Tabs */}
@@ -1275,8 +1304,8 @@ export default function ChatApp() {
         </div>
       </aside>
 
-      {/* Chat area */}
-      <main className="flex-1 flex flex-col">
+      {/* Chat area — hidden on mobile when no chat selected */}
+      <main className={`flex-1 flex flex-col ${active ? 'flex' : 'hidden md:flex'}`}>
         {!active ? (
           <div className="flex-1 flex items-center justify-center text-gray-500">
             <div className="text-center">
@@ -1287,9 +1316,18 @@ export default function ChatApp() {
         ) : (
           <>
             {/* Chat header */}
-            <header className="bg-white border-b border-gray-200 px-6 py-4 flex items-center gap-3 shadow-sm">
+            <header className="bg-white border-b border-gray-200 px-3 md:px-6 py-3 md:py-4 flex items-center gap-2 md:gap-3 shadow-sm">
+              {/* Back button (mobile only) */}
+              <button
+                onClick={() => setActive(null)}
+                className="md:hidden p-1.5 -ml-1 rounded-full hover:bg-gray-100 text-gray-600"
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                </svg>
+              </button>
               <div
-                className={`w-11 h-11 rounded-full flex items-center justify-center text-white font-semibold ${
+                className={`w-9 h-9 md:w-11 md:h-11 rounded-full flex items-center justify-center text-white font-semibold text-sm md:text-base ${
                   active.kind === 'user'
                     ? 'bg-gradient-to-br from-purple-400 to-pink-500'
                     : 'bg-gradient-to-br from-green-400 to-teal-500'
@@ -1309,11 +1347,11 @@ export default function ChatApp() {
               </div>
               {/* Audio + Video call buttons */}
               {active.kind === 'user' && (
-                <div className="flex gap-2">
+                <div className="flex gap-1.5 md:gap-2 flex-shrink-0">
                   <button
                     onClick={() => startCall(active.id, active.name, 'video')}
                     disabled={callState !== 'idle'}
-                    className="p-2.5 rounded-full bg-blue-500 hover:bg-blue-600 text-white transition disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="p-2 md:p-2.5 rounded-full bg-blue-500 active:bg-blue-700 hover:bg-blue-600 text-white transition disabled:opacity-50"
                     title="Video call"
                   >
                     <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1323,7 +1361,7 @@ export default function ChatApp() {
                   <button
                     onClick={() => startCall(active.id, active.name, 'audio')}
                     disabled={callState !== 'idle'}
-                    className="p-2.5 rounded-full bg-green-500 hover:bg-green-600 text-white transition disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="p-2 md:p-2.5 rounded-full bg-green-500 active:bg-green-700 hover:bg-green-600 text-white transition disabled:opacity-50"
                     title="Audio call"
                   >
                     <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1416,7 +1454,7 @@ export default function ChatApp() {
             )}
 
             {/* Messages */}
-            <div className="flex-1 overflow-y-auto px-6 py-4 space-y-3 bg-gray-50">
+            <div className="flex-1 overflow-y-auto px-3 md:px-6 py-2 md:py-4 space-y-1 md:space-y-3 bg-gray-50">
               {messages.length === 0 && (
                 <div className="text-center text-sm text-gray-400 py-8">
                   No messages yet. Say hi 👋
@@ -1434,7 +1472,7 @@ export default function ChatApp() {
                         {msg.sender?.username?.[0]?.toUpperCase() || '?'}
                       </div>
                     )}
-                    <div className={`max-w-xs lg:max-w-md ${isOwn ? 'order-first' : ''}`}>
+                    <div className={`max-w-[75%] md:max-w-xs lg:max-w-md ${isOwn ? 'order-first' : ''}`}>
                       {!isOwn && active.kind === 'group' && (
                         <div className="text-xs text-gray-600 mb-1 px-3">
                           {msg.sender?.username}
@@ -1468,22 +1506,26 @@ export default function ChatApp() {
             </div>
 
             {/* Input */}
-            <div className="bg-white border-t border-gray-200 px-6 py-4">
-              <div className="flex items-center gap-3">
+            <div className="bg-white border-t border-gray-200 px-3 md:px-6 py-2 md:py-4">
+              <div className="flex items-center gap-2 md:gap-3">
                 <input
                   type="text"
                   placeholder="Type a message..."
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={handleKeyPress}
-                  className="flex-1 px-4 py-3 bg-gray-100 rounded-full focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-800"
+                  onFocus={() => setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 300)}
+                  className="flex-1 px-3 md:px-4 py-2.5 md:py-3 bg-gray-100 rounded-full focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-800 text-sm md:text-base"
                 />
                 <button
                   onClick={send}
                   disabled={!draft.trim() || sending}
-                  className="px-6 py-3 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-full font-semibold hover:shadow-lg transition disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="p-2.5 md:px-6 md:py-3 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-full font-semibold hover:shadow-lg transition disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {sending ? 'Sending...' : 'Send'}
+                  <span className="hidden md:inline">{sending ? 'Sending...' : 'Send'}</span>
+                  <svg className="w-5 h-5 md:hidden" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
+                  </svg>
                 </button>
               </div>
             </div>
@@ -1560,7 +1602,7 @@ export default function ChatApp() {
 
       {/* ─── Outgoing Call Popup ──────────────────────────────────────── */}
       {callState === 'outgoing' && callPeer && (
-        <div className="fixed top-6 right-6 z-50 w-80 bg-gray-900 rounded-2xl shadow-2xl overflow-hidden border border-gray-700">
+        <div className="fixed top-4 right-4 md:top-6 md:right-6 z-50 w-[calc(100%-2rem)] md:w-80 bg-gray-900 rounded-2xl shadow-2xl overflow-hidden border border-gray-700">
           <div className="h-1 bg-gradient-to-r from-green-400 to-green-600" />
           <div className="p-5 flex items-center gap-4">
             <div className="w-12 h-12 bg-gradient-to-br from-green-400 to-green-600 rounded-full flex items-center justify-center flex-shrink-0">
@@ -1586,7 +1628,7 @@ export default function ChatApp() {
 
       {/* ─── Incoming Call Popup ──────────────────────────────────────── */}
       {callState === 'incoming' && callPeer && (
-        <div className="fixed top-6 right-6 z-50 w-80 bg-gray-900 rounded-2xl shadow-2xl overflow-hidden border border-gray-700">
+        <div className="fixed top-4 right-4 md:top-6 md:right-6 z-50 w-[calc(100%-2rem)] md:w-80 bg-gray-900 rounded-2xl shadow-2xl overflow-hidden border border-gray-700">
           <div className="h-1 bg-gradient-to-r from-blue-400 to-purple-600" />
           <div className="p-5">
             <div className="flex items-center gap-4">
@@ -1740,7 +1782,7 @@ export default function ChatApp() {
 
       {/* ─── Incoming Group Call Popup ───────────────────────────────── */}
       {groupCallState === 'ringing' && groupCallInfo && (
-        <div className="fixed top-6 right-6 z-50 w-80 bg-gray-900 rounded-2xl shadow-2xl overflow-hidden border border-gray-700">
+        <div className="fixed top-4 right-4 md:top-6 md:right-6 z-50 w-[calc(100%-2rem)] md:w-80 bg-gray-900 rounded-2xl shadow-2xl overflow-hidden border border-gray-700">
           <div className="h-1 bg-gradient-to-r from-green-400 to-teal-500" />
           <div className="p-5">
             <p className="text-green-400 text-xs font-semibold uppercase tracking-wider">Incoming Group Call</p>
@@ -1908,7 +1950,7 @@ export default function ChatApp() {
             }
             setToast(null);
           }}
-          className="fixed top-6 right-6 z-50 w-80 bg-white rounded-2xl shadow-2xl border border-gray-200 overflow-hidden cursor-pointer hover:shadow-2xl transition"
+          className="fixed top-4 right-4 md:top-6 md:right-6 z-50 w-[calc(100%-2rem)] md:w-80 bg-white rounded-2xl shadow-2xl border border-gray-200 overflow-hidden cursor-pointer hover:shadow-2xl transition"
         >
           <div className="h-1 bg-gradient-to-r from-blue-500 to-purple-600" />
           <div className="p-4 flex items-start gap-3">
