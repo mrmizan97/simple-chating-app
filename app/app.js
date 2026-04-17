@@ -14,7 +14,22 @@ export default function ChatPage() {
 
   // Connect to socket server
   useEffect(() => {
-    const newSocket = io('http://localhost:3001');
+    const socketUrl = process.env.NEXT_PUBLIC_SOCKET_URL;
+    const newSocket = io(socketUrl, {
+      reconnection: true,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000,
+      reconnectionAttempts: 5,
+    });
+    
+    newSocket.on('connect_error', (error) => {
+      console.error('Socket connection error:', error);
+    });
+    
+    newSocket.on('error', (error) => {
+      console.error('Socket error:', error);
+    });
+    
     setSocket(newSocket);
 
     return () => newSocket.close();

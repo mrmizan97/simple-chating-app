@@ -1,14 +1,33 @@
-import { Sequelize } from 'sequelize'; // ✅ named import { Sequelize }
 import dotenv from 'dotenv';
+import { Sequelize } from 'sequelize';
 
-dotenv.config(); // ✅ must call this before using process.env
+dotenv.config();
 
-const sequelize = new Sequelize( // ✅ removed export const — export at bottom
-  process.env.DB_NAME || 'chat_db',
-  process.env.DB_USER || 'root',
-  process.env.DB_PASSWORD || '',
+// Configuration object (for Sequelize CLI)
+const config = {
+  development: {
+    username: process.env.DB_USER,
+    password: process.env.DB_PASSWORD,
+    database: process.env.DB_NAME,
+    host: process.env.DB_HOST,
+    dialect: 'mysql',
+  },
+  production: {
+    username: process.env.DB_USER,
+    password: process.env.DB_PASSWORD,
+    database: process.env.DB_NAME,
+    host: process.env.DB_HOST,
+    dialect: 'mysql',
+  },
+};
+
+// Sequelize instance (for runtime)
+const sequelize = new Sequelize(
+  process.env.DB_NAME,
+  process.env.DB_USER,
+  process.env.DB_PASSWORD,
   {
-    host: process.env.DB_HOST || 'localhost',
+    host: process.env.DB_HOST,
     dialect: 'mysql',
     logging: false,
     pool: {
@@ -32,4 +51,5 @@ const testConnection = async () => {
 
 testConnection();
 
+export { config };
 export default sequelize; 

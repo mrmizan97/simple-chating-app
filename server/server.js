@@ -16,14 +16,13 @@ const app = express();
 const server = http.createServer(app);
 // const io = socketIo(server);//when server/client same app
 // Configure CORS for Next.js //when server/client app
-const allowedOrigins = process.env.NODE_ENV === 'production'
-  ? [process.env.CLIENT_URL || 'https://yourdomain.com']
-  : '*';
+const allowedOrigins = [process.env.CLIENT_URL];
 
 const io = new Server(server, {
   cors: {
     origin: allowedOrigins,
-    methods: ['GET', 'POST'],
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    credentials: true,
   },
 });
 // Serve static files
@@ -44,6 +43,13 @@ app.set('io', io);
 // ─── Socket auth ─────────────────────────────────────────────────────────────
 io.use((socket, next) => {
   const token = socket.handshake.auth?.token;
+  
+  // Allow connections without token in development mode
+  if (process.env.NODE_ENV !== 'production' && !token) {
+    socket.user = { id: socket.id, username: 'guest' };
+    return next();
+  }
+  
   if (!token) return next(new Error('No token'));
   try {
     socket.user = jwt.verify(token, process.env.JWT_SECRET);
