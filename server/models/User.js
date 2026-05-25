@@ -25,8 +25,20 @@ export const User = sequelize.define('User', {
     }
   },
   password: {
+    // Nullable: OAuth-registered users won't have a local password.
     type: DataTypes.STRING(255),
-    allowNull: false
+    allowNull: true
+  },
+  provider: {
+    // 'google' | 'github' | null (local).
+    type: DataTypes.STRING(20),
+    allowNull: true,
+    defaultValue: null,
+  },
+  providerId: {
+    type: DataTypes.STRING(255),
+    allowNull: true,
+    defaultValue: null,
   },
   isOnline: {
     type: DataTypes.BOOLEAN,
