@@ -27,8 +27,9 @@ export const Message = sequelize.define('Message', {
         references: { model: 'Users', key: 'id' },
     },
     content: {
+        // Nullable so a voice/image-only message can be stored without a caption.
         type: DataTypes.TEXT,
-        allowNull: false,
+        allowNull: true,
     },
     type: {
         type: DataTypes.ENUM('group', 'direct'),
@@ -38,11 +39,26 @@ export const Message = sequelize.define('Message', {
         type: DataTypes.BOOLEAN,
         defaultValue: false,
     },
+    attachmentPath: {
+        type: DataTypes.STRING(512),
+        allowNull: true,
+        defaultValue: null,
+    },
+    attachmentType: {
+        type: DataTypes.ENUM('audio', 'image', 'file'),
+        allowNull: true,
+        defaultValue: null,
+    },
+    transcript: {
+        // Whisper-generated transcript for audio messages.
+        type: DataTypes.TEXT,
+        allowNull: true,
+        defaultValue: null,
+    },
 }, {
     tableName: 'messages',
     timestamps: true,
     validate: {
-        // Must have either groupId or receiverId, not both
         eitherGroupOrReceiver() {
             if (!this.groupId && !this.receiverId) {
                 throw new Error('Message must have either groupId or receiverId');
@@ -50,7 +66,12 @@ export const Message = sequelize.define('Message', {
             if (this.groupId && this.receiverId) {
                 throw new Error('Message cannot have both groupId and receiverId');
             }
-        }
+        },
+        contentOrAttachment() {
+            if (!this.content && !this.attachmentPath) {
+                throw new Error('Message must have content or an attachment');
+            }
+        },
     }
 });
 
