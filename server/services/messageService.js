@@ -1,8 +1,8 @@
 import { Message } from '../models/Message.js';
 import { User } from '../models/User.js';
-// import { GroupService } from './groupService.js';
 import { Op } from 'sequelize';
 import groupService from '../services/groupService.js';
+import transcriptionService from './transcriptionService.js';
 
 export class MessageService {
     groupserv
@@ -66,6 +66,76 @@ export class MessageService {
         });
 
         return this.getMessageById(message.id);
+    }
+
+    // ─── Send Audio Message ───────────────────────────────────────────────────
+    // Stores the message immediately so the recipient sees the voice bubble
+    // without waiting for transcription, then runs Whisper in the background
+    // and patches `transcript` in. The route returns the initial row + a
+    // "transcript will follow" expectation; the socket layer emits a
+    // `transcript_ready` event once the LLM finishes.
+    async sendAudioMessage({
+        senderId,
+        groupId = null,
+        receiverId = null,
+        absoluteFilePath,
+        publicPath,
+        mimeType,
+    }) {
+        if (groupId) {
+            const memberCheck = await groupService.isMember(groupId, senderId);
+            if (!memberCheck) {
+                const err = new Error('You are not a member of this group');
+                err.status = 403;
+                throw err;
+            }
+        } else {
+            if (senderId === receiverId) {
+                const err = new Error('Cannot send message to yourself');
+                err.status = 400;
+                throw err;
+            }
+            const receiver = await User.findByPk(receiverId);
+            if (!receiver) {
+                const err = new Error('Receiver not found');
+                err.status = 404;
+                throw err;
+            }
+        }
+
+        const message = await Message.create({
+            senderId,
+            groupId,
+            receiverId,
+            content: null,
+            attachmentPath: publicPath,
+            attachmentType: 'audio',
+            type: groupId ? 'group' : 'direct',
+        });
+
+        // Transcription is kicked off from the controller so it can pass
+        // the `io` instance for the transcript_ready broadcast.
+        return this.getMessageById(message.id);
+    }
+
+    // Update the message row with the Whisper transcript once it's ready and
+    // emit a socket event so connected clients can refresh the bubble in place.
+    async transcribeAndUpdate(messageId, absoluteFilePath, mimeType, io = null) {
+        const result = await transcriptionService.transcribeFile(absoluteFilePath, mimeType);
+        if (!result?.text) return;
+        await Message.update({ transcript: result.text }, { where: { id: messageId }, validate: false });
+        const updated = await this.getMessageById(messageId);
+        if (io) {
+            const room = updated.groupId
+                ? `group_${updated.groupId}`
+                : `user_${updated.receiverId}`;
+            // Always notify the sender too so their UI catches up.
+            const senderRoom = `user_${updated.senderId}`;
+            io.to(room).to(senderRoom).emit('transcript_ready', {
+                messageId: updated.id,
+                transcript: result.text,
+            });
+        }
     }
 
     // ─── Get Message By Id ────────────────────────────────────────────────────
