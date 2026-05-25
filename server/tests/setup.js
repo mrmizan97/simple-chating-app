@@ -176,10 +176,12 @@ export function createTestApp() {
   app.use(cors());
   app.set('io', io);
 
+  // OAuth must be mounted before messageRoutes — see server.js for the
+  // explanation. Mirroring that order here so the test app matches prod.
+  app.use('/api/auth/oauth', oauthRoutes);
   app.use('/api/auth', authRoutes);
   app.use('/api/auth', groupRoutes);
   app.use('/api/auth', messageRoutes);
-  app.use('/api/auth/oauth', oauthRoutes);
 
   return { app, server, io, sequelize };
 }

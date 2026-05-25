@@ -10,6 +10,7 @@ import sequelize from './config/database.js';
 import authRoutes from './routes/authRoutes.js';
 import groupRoutes from './routes/groupRoutes.js';
 import messageRoutes from './routes/messageRoutes.js';
+import oauthRoutes from './routes/oauthRoutes.js';
 import groupService from './services/groupService.js';
 
 const app = express();
@@ -59,6 +60,12 @@ io.use((socket, next) => {
   }
 });
 
+// OAuth must mount BEFORE messageRoutes because messageRoutes does
+// `router.use(authenticate)` at the router level — that middleware fires
+// for any path under /api/auth/* regardless of whether messageRoutes
+// defines that path. Mounting OAuth first lets its public discovery /
+// start / callback endpoints reach their own handlers.
+app.use('/api/auth/oauth', oauthRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/auth', groupRoutes);
 app.use('/api/auth', messageRoutes);
@@ -106,10 +113,45 @@ io.on('connection', async (socket) => {
     });
   });
 
-  // Handle user typing
-  socket.on('typing', () => {
-    const username = users.get(socket.id);
-    socket.broadcast.emit('typing', username);
+  // Handle user typing.
+  //
+  // Two scopes: either typing in a group room, or typing toward a specific
+  // user (DM). Broadcasting globally — the old behaviour — looks broken
+  // because Alice's typing indicator shows up while Bob is mid-conversation
+  // with someone else. The client sends a context so the server can fan out
+  // only to the relevant room.
+  socket.on('typing', (payload = {}) => {
+    const username = socket.user.username || users.get(socket.id);
+    const eventBody = {
+      userId: socket.user.id,
+      username,
+      groupId: payload.groupId ?? null,
+      receiverId: payload.receiverId ?? null,
+    };
+    if (payload.groupId) {
+      socket.to(`group_${payload.groupId}`).emit('typing', eventBody);
+    } else if (payload.receiverId) {
+      socket.to(`user_${payload.receiverId}`).emit('typing', eventBody);
+    } else {
+      // No context — fall back to broadcasting only to the user's own DM
+      // room so we don't spam every connected client (preserves old global
+      // behaviour as a soft no-op rather than a full server-wide blast).
+    }
+  });
+
+  // Explicit stop-typing so the indicator clears as soon as the user blurs
+  // the input or sends the message, instead of waiting for a timeout.
+  socket.on('stop_typing', (payload = {}) => {
+    const eventBody = {
+      userId: socket.user.id,
+      groupId: payload.groupId ?? null,
+      receiverId: payload.receiverId ?? null,
+    };
+    if (payload.groupId) {
+      socket.to(`group_${payload.groupId}`).emit('stop_typing', eventBody);
+    } else if (payload.receiverId) {
+      socket.to(`user_${payload.receiverId}`).emit('stop_typing', eventBody);
+    }
   });
 
   // ─── Audio/Video Call Signaling ──────────────────────────────────────────
@@ -146,6 +188,18 @@ io.on('connection', async (socket) => {
     io.to(`user_${to}`).emit('call_ended', {
       from: socket.user.id,
     });
+  });
+
+  // ─── Screen-share signaling (1-to-1) ────────────────────────────────────
+  // Track-level swap is done with replaceTrack on the existing PC, so no
+  // SDP renegotiation is needed. These events just let the peer's UI show
+  // a "<peer> is sharing their screen" indicator.
+  socket.on('screen_share_started', ({ to }) => {
+    io.to(`user_${to}`).emit('screen_share_started', { from: socket.user.id });
+  });
+
+  socket.on('screen_share_stopped', ({ to }) => {
+    io.to(`user_${to}`).emit('screen_share_stopped', { from: socket.user.id });
   });
 
   // ─── Group Call Signaling (WhatsApp-style) ──────────────────────────────

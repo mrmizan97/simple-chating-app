@@ -1,6 +1,18 @@
 "use client";
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { io } from 'socket.io-client';
+import {
+  unlock as unlockSound,
+  playMessage,
+  startOutgoingRing,
+  startIncomingRing,
+  stopRing,
+  playConnect,
+  playHangup,
+} from './sounds';
+import VoiceRecorder from './components/VoiceRecorder';
+import AudioMessage from './components/AudioMessage';
+import OAuthButtons from './components/OAuthButtons';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined'
   ? window.location.protocol === 'https:' && window.location.port === '3443'
@@ -34,6 +46,10 @@ export default function ChatApp() {
   // ─── Notifications ──────────────────────────────────────────────────────
   const [unreadUsers, setUnreadUsers] = useState({}); // { [userId]: count }
   const [unreadGroups, setUnreadGroups] = useState({}); // { [groupId]: count }
+  // Typing presence per scope.
+  // Shape: { user:<id>: { username, until }, group:<id>:<userId>: { username, until } }
+  // `until` is a timestamp so a stuck client doesn't leave a permanent indicator.
+  const [typingUsers, setTypingUsers] = useState({});
   const [toast, setToast] = useState(null); // { title, body, kind, id }
 
   // ─── Group panels ──────────────────────────────────────────────────────
@@ -55,6 +71,8 @@ export default function ChatApp() {
   const [callType, setCallType] = useState('audio');
   const [isMuted, setIsMuted] = useState(false);
   const [callDuration, setCallDuration] = useState(0);
+  const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const [peerScreenSharing, setPeerScreenSharing] = useState(false);
 
   // ─── Group call state (WhatsApp-style) ──────────────────────────────────
   const [groupCallState, setGroupCallState] = useState('idle'); // idle | ringing | active
@@ -118,6 +136,8 @@ export default function ChatApp() {
   // Group call refs (mesh: one PeerConnection per participant)
   const groupPCsRef = useRef({}); // { [peerId]: RTCPeerConnection }
   const groupStreamRef = useRef(null);
+  const cameraVideoTrackRef = useRef(null); // saved camera track while a screen track is sent in its place
+  const screenStreamRef = useRef(null); // raw display-media stream (for stopping its tracks)
   const groupAudiosRef = useRef({}); // { [peerId]: HTMLAudioElement }
   const groupIceQueues = useRef({}); // { [peerId]: [candidate] }
 
@@ -179,11 +199,18 @@ export default function ChatApp() {
       callTimerRef.current = null;
     }
     iceCandidateQueue.current = [];
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((t) => t.stop());
+      screenStreamRef.current = null;
+    }
+    cameraVideoTrackRef.current = null;
     setCallState('idle');
     setCallPeer(null);
     setIsMuted(false);
     setCallDuration(0);
     setRemoteStream(null);
+    setIsScreenSharing(false);
+    setPeerScreenSharing(false);
   }, []);
 
   const startCallTimer = useCallback(() => {
@@ -274,6 +301,7 @@ export default function ChatApp() {
           callerName: meRef.current?.username,
           callType: type,
         });
+        startOutgoingRing();
       } catch (err) {
         console.error('Failed to start call:', err);
         showToast({ kind: 'user', id: 0, title: 'Call failed', body: err.message || 'Could not start call' });
@@ -314,6 +342,8 @@ export default function ChatApp() {
         }
         iceCandidateQueue.current = [];
 
+        stopRing();
+        playConnect();
         setCallState('active');
         startCallTimer();
 
@@ -331,6 +361,8 @@ export default function ChatApp() {
       if (socketRef.current) {
         socketRef.current.emit('call_rejected', { to: peerId });
       }
+      stopRing();
+      playHangup();
       cleanupCall();
     },
     [cleanupCall]
@@ -340,6 +372,8 @@ export default function ChatApp() {
     if (callPeer && socketRef.current) {
       socketRef.current.emit('call_end', { to: callPeer.id });
     }
+    stopRing();
+    playHangup();
     cleanupCall();
   }, [callPeer, cleanupCall]);
 
@@ -353,6 +387,74 @@ export default function ChatApp() {
       }
     }
   }, []);
+
+  // ─── Screen sharing (1-to-1, swaps the video track via replaceTrack) ───
+  const stopScreenShare = useCallback(async () => {
+    const pc = peerConnectionRef.current;
+    if (!pc) return;
+    const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+    const cameraTrack = cameraVideoTrackRef.current;
+    if (sender && cameraTrack && cameraTrack.readyState === 'live') {
+      try { await sender.replaceTrack(cameraTrack); } catch {}
+    }
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((t) => t.stop());
+      screenStreamRef.current = null;
+    }
+    // Re-bind local preview to the camera track via the original local stream
+    if (localStreamRef.current && localVideoRef.current) {
+      localVideoRef.current.srcObject = localStreamRef.current;
+    }
+    cameraVideoTrackRef.current = null;
+    setIsScreenSharing(false);
+    if (callPeer && socketRef.current) {
+      socketRef.current.emit('screen_share_stopped', { to: callPeer.id });
+    }
+  }, [callPeer]);
+
+  const startScreenShare = useCallback(async () => {
+    const pc = peerConnectionRef.current;
+    if (!pc) return;
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      showToast({ kind: 'user', id: 0, title: 'Not supported', body: 'Screen capture needs HTTPS or a Chromium-based browser.' });
+      return;
+    }
+    try {
+      const screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const screenTrack = screenStream.getVideoTracks()[0];
+      if (!screenTrack) throw new Error('No screen track');
+      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+      if (!sender) {
+        screenStream.getTracks().forEach((t) => t.stop());
+        showToast({ kind: 'user', id: 0, title: 'Screen share unavailable', body: 'Screen sharing requires a video call.' });
+        return;
+      }
+      // Remember the camera track so we can swap back on stop
+      cameraVideoTrackRef.current = sender.track;
+      screenStreamRef.current = screenStream;
+      await sender.replaceTrack(screenTrack);
+      // Show our own screen capture in the local preview
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = screenStream;
+      }
+      // User can also press the browser's built-in "Stop sharing" — handle it
+      screenTrack.addEventListener('ended', () => { stopScreenShare(); });
+      setIsScreenSharing(true);
+      if (callPeer && socketRef.current) {
+        socketRef.current.emit('screen_share_started', { to: callPeer.id });
+      }
+    } catch (err) {
+      if (err && err.name !== 'NotAllowedError') {
+        console.error('startScreenShare failed:', err);
+        showToast({ kind: 'user', id: 0, title: 'Screen share failed', body: err.message || 'Could not start screen share' });
+      }
+    }
+  }, [callPeer, showToast, stopScreenShare]);
+
+  const toggleScreenShare = useCallback(() => {
+    if (isScreenSharing) stopScreenShare();
+    else startScreenShare();
+  }, [isScreenSharing, startScreenShare, stopScreenShare]);
 
   // ─── Group Call helpers (WhatsApp-style mesh) ──────────────────────────
   const groupCallInfoRef = useRef(null);
@@ -455,6 +557,7 @@ export default function ChatApp() {
         callTimerRef.current = setInterval(() => setCallDuration((d) => d + 1), 1000);
 
         socketRef.current.emit('group_call_start', { groupId });
+        startOutgoingRing();
       } catch (err) {
         console.error('Failed to start group call:', err);
         cleanupGroupCall();
@@ -470,6 +573,8 @@ export default function ChatApp() {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
       groupStreamRef.current = stream;
 
+      stopRing();
+      playConnect();
       setGroupCallState('active');
       setCallDuration(0);
       callTimerRef.current = setInterval(() => setCallDuration((d) => d + 1), 1000);
@@ -513,6 +618,8 @@ export default function ChatApp() {
   );
 
   const rejectGroupCall = useCallback(() => {
+    stopRing();
+    playHangup();
     cleanupGroupCall();
   }, [cleanupGroupCall]);
 
@@ -520,6 +627,8 @@ export default function ChatApp() {
     if (socketRef.current && groupCallInfo) {
       socketRef.current.emit('group_call_leave', { groupId: groupCallInfo.groupId });
     }
+    stopRing();
+    playHangup();
     cleanupGroupCall();
   }, [groupCallInfo, cleanupGroupCall]);
 
@@ -554,6 +663,23 @@ export default function ChatApp() {
     setHydrated(true);
   }, []);
 
+  // ─── Unlock Web Audio after login ───────────────────────────────────────
+  useEffect(() => {
+    if (!token) return;
+    const handler = () => {
+      unlockSound();
+      window.removeEventListener('click', handler);
+      window.removeEventListener('keydown', handler);
+    };
+    window.addEventListener('click', handler);
+    window.addEventListener('keydown', handler);
+    unlockSound();
+    return () => {
+      window.removeEventListener('click', handler);
+      window.removeEventListener('keydown', handler);
+    };
+  }, [token]);
+
   // ─── Socket ─────────────────────────────────────────────────────────────
   useEffect(() => {
     if (!token) return;
@@ -562,10 +688,41 @@ export default function ChatApp() {
 
     socket.on('connect_error', (err) => console.error('socket', err.message));
 
+    // Scoped typing indicators. We key by chat (user:<id> or group:<id>:<senderId>)
+    // and auto-clear after 4s so a disconnect can't leave the dot spinning.
+    socket.on('typing', ({ userId, username, groupId, receiverId }) => {
+      // Ignore my own echo (server uses socket.to() so this is mostly defensive).
+      if (userId === meRef.current?.id) return;
+      const key = groupId ? `group:${groupId}:${userId}` : `user:${userId}`;
+      setTypingUsers((prev) => ({
+        ...prev,
+        [key]: { username, until: Date.now() + 4000 },
+      }));
+    });
+
+    socket.on('stop_typing', ({ userId, groupId }) => {
+      const key = groupId ? `group:${groupId}:${userId}` : `user:${userId}`;
+      setTypingUsers((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    });
+
+    // Voice-message transcript arrives later than the bubble — patch in place.
+    socket.on('transcript_ready', ({ messageId, transcript }) => {
+      setMessages((prev) => (Array.isArray(prev) ? prev : []).map((m) =>
+        m.id === messageId ? { ...m, transcript } : m,
+      ));
+    });
+
     socket.on('direct_message', (msg) => {
       const a = activeRef.current;
       const isIncoming = msg.senderId !== meRef.current?.id;
       const isActive = a?.kind === 'user' && (msg.senderId === a.id || msg.receiverId === a.id);
+
+      if (isIncoming) playMessage();
 
       if (isActive) {
         setMessages((prev) =>
@@ -603,6 +760,8 @@ export default function ChatApp() {
       const isIncoming = msg.senderId !== meRef.current?.id;
       const isActive = a?.kind === 'group' && msg.groupId === a.id;
 
+      if (isIncoming) playMessage();
+
       if (isActive) {
         setMessages((prev) =>
           (Array.isArray(prev) ? prev : []).some((m) => m.id === msg.id) ? prev : [...prev, msg]
@@ -626,6 +785,7 @@ export default function ChatApp() {
       setCallState('incoming');
       setCallPeer({ id: from, name: callerName, offer });
       setCallType(ct || 'audio');
+      startIncomingRing();
     });
 
     socket.on('call_accepted', async ({ from, answer }) => {
@@ -636,6 +796,8 @@ export default function ChatApp() {
           await pc.addIceCandidate(new RTCIceCandidate(c));
         }
         iceCandidateQueue.current = [];
+        stopRing();
+        playConnect();
         setCallState('active');
         setCallDuration(0);
         callTimerRef.current = setInterval(() => setCallDuration((d) => d + 1), 1000);
@@ -643,6 +805,8 @@ export default function ChatApp() {
     });
 
     socket.on('call_rejected', () => {
+      stopRing();
+      playHangup();
       if (peerConnectionRef.current) peerConnectionRef.current.close();
       peerConnectionRef.current = null;
       if (localStreamRef.current) {
@@ -663,6 +827,8 @@ export default function ChatApp() {
     });
 
     socket.on('call_ended', () => {
+      stopRing();
+      playHangup();
       if (peerConnectionRef.current) peerConnectionRef.current.close();
       peerConnectionRef.current = null;
       if (localStreamRef.current) {
@@ -672,11 +838,21 @@ export default function ChatApp() {
       if (callTimerRef.current) clearInterval(callTimerRef.current);
       callTimerRef.current = null;
       iceCandidateQueue.current = [];
+      if (screenStreamRef.current) {
+        screenStreamRef.current.getTracks().forEach((t) => t.stop());
+        screenStreamRef.current = null;
+      }
+      cameraVideoTrackRef.current = null;
       setCallState('idle');
       setCallPeer(null);
       setIsMuted(false);
       setCallDuration(0);
+      setIsScreenSharing(false);
+      setPeerScreenSharing(false);
     });
+
+    socket.on('screen_share_started', () => setPeerScreenSharing(true));
+    socket.on('screen_share_stopped', () => setPeerScreenSharing(false));
 
     // ─── Group call signaling listeners (WhatsApp-style) ──────────────────
 
@@ -686,6 +862,7 @@ export default function ChatApp() {
       setGroupCallState('ringing');
       setGroupCallInfo({ groupId, groupName, callerName, callerId });
       setGroupCallParticipants(participants || {});
+      startIncomingRing();
     });
 
     // Updated participant state
@@ -703,6 +880,8 @@ export default function ChatApp() {
     // New peer joined — if we're in the call, create offer for them
     socket.on('group_call_peer_joined', async ({ from, username: peerName, groupId }) => {
       if (!groupStreamRef.current || groupPCsRef.current[from]) return;
+      stopRing();
+      playConnect();
       try {
         const pc = createGroupPC(from);
         const offer = await pc.createOffer();
@@ -775,6 +954,8 @@ export default function ChatApp() {
 
     // Call fully ended (no participants left)
     socket.on('group_call_ended', ({ groupId }) => {
+      stopRing();
+      playHangup();
       Object.values(groupPCsRef.current).forEach((pc) => pc.close());
       groupPCsRef.current = {};
       Object.values(groupAudiosRef.current).forEach((el) => { el.srcObject = null; el.remove(); });
@@ -998,6 +1179,60 @@ export default function ChatApp() {
     }
   };
 
+  // ─── Typing emit (debounced) ────────────────────────────────────────────
+  // We send a `typing` only on the first keystroke of a burst, then a
+  // `stop_typing` ~2.5s after the user stops. This keeps the wire chatter
+  // low — one event per typing burst, not per keystroke.
+  const typingSentRef = useRef(false);
+  const typingTimerRef = useRef(null);
+  const emitTypingForActive = useCallback(() => {
+    const a = activeRef.current;
+    const socket = socketRef.current;
+    if (!a || !socket) return;
+    const payload = a.kind === 'group' ? { groupId: a.id } : { receiverId: a.id };
+    if (!typingSentRef.current) {
+      socket.emit('typing', payload);
+      typingSentRef.current = true;
+    }
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    typingTimerRef.current = setTimeout(() => {
+      socket.emit('stop_typing', payload);
+      typingSentRef.current = false;
+    }, 2500);
+  }, []);
+
+  // When the user changes conversations, drop any lingering "I'm typing".
+  useEffect(() => {
+    typingSentRef.current = false;
+    if (typingTimerRef.current) {
+      clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = null;
+    }
+  }, [active]);
+
+  // Visible typing indicator for the current chat — filters the global map.
+  const activeTypingNames = (() => {
+    const now = Date.now();
+    if (!active) return [];
+    const out = [];
+    for (const [key, val] of Object.entries(typingUsers)) {
+      if (val.until < now) continue;
+      if (active.kind === 'user' && key === `user:${active.id}`) out.push(val.username);
+      else if (active.kind === 'group' && key.startsWith(`group:${active.id}:`)) out.push(val.username);
+    }
+    return out;
+  })();
+
+  // Append a freshly-sent voice message (from VoiceRecorder) so the sender
+  // sees their own bubble instantly. The server also broadcasts it via
+  // `direct_message` / `group_message` which the existing handlers dedupe on id.
+  const handleVoiceSent = useCallback((msg) => {
+    setMessages((prev) => {
+      const arr = Array.isArray(prev) ? prev : [];
+      return arr.some((m) => m.id === msg.id) ? arr : [...arr, msg];
+    });
+  }, []);
+
   // ─── Group actions ──────────────────────────────────────────────────────
   const loadGroupDetails = useCallback(
     async (groupId) => {
@@ -1155,6 +1390,8 @@ export default function ChatApp() {
                 ? "Don't have an account? Register"
                 : 'Already have an account? Login'}
             </button>
+
+            <OAuthButtons apiUrl={API_URL} />
           </div>
         </div>
       </div>
@@ -1537,7 +1774,16 @@ export default function ChatApp() {
                             : 'bg-white text-gray-800 rounded-bl-sm shadow-sm'
                         }`}
                       >
-                        <p className="break-words whitespace-pre-wrap">{msg.content}</p>
+                        {msg.attachmentType === 'audio' && msg.attachmentPath ? (
+                          <AudioMessage
+                            apiUrl={API_URL}
+                            attachmentPath={msg.attachmentPath}
+                            transcript={msg.transcript}
+                            isOwn={isOwn}
+                          />
+                        ) : (
+                          <p className="break-words whitespace-pre-wrap">{msg.content}</p>
+                        )}
                       </div>
                       <div
                         className={`text-[10px] text-gray-500 mt-1 px-3 ${
@@ -1557,17 +1803,34 @@ export default function ChatApp() {
               <div ref={messagesEndRef} />
             </div>
 
+            {/* Typing indicator (scoped to active chat) */}
+            {activeTypingNames.length > 0 && (
+              <div className="px-4 py-1 text-xs text-gray-500 italic" data-testid="typing-indicator">
+                {activeTypingNames.length === 1
+                  ? `${activeTypingNames[0]} is typing…`
+                  : `${activeTypingNames.slice(0, 2).join(', ')} are typing…`}
+              </div>
+            )}
+
             {/* Input */}
             <div className="bg-white border-t border-gray-200 px-3 md:px-6 py-2 md:py-4">
               <div className="flex items-center gap-2 md:gap-3">
+                <VoiceRecorder
+                  apiUrl={API_URL}
+                  token={token}
+                  active={active}
+                  onSent={handleVoiceSent}
+                  disabled={!active}
+                />
                 <input
                   type="text"
                   placeholder="Type a message..."
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
+                  onChange={(e) => { setDraft(e.target.value); emitTypingForActive(); }}
                   onKeyDown={handleKeyPress}
                   onFocus={() => setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 300)}
                   className="flex-1 px-3 md:px-4 py-2.5 md:py-3 bg-gray-100 rounded-full focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-800 text-sm md:text-base"
+                  data-testid="message-input"
                 />
                 <button
                   onClick={send}
@@ -1760,6 +2023,12 @@ export default function ChatApp() {
                   <div className="absolute top-2 left-2 bg-black/60 rounded px-2 py-0.5">
                     <span className="text-white text-xs font-mono">{formatDuration(callDuration)}</span>
                   </div>
+                  {(isScreenSharing || peerScreenSharing) && (
+                    <div data-testid="screen-share-indicator" className="absolute top-2 right-2 bg-blue-600/90 rounded px-2 py-0.5 flex items-center gap-1">
+                      <svg className="w-3 h-3 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" /></svg>
+                      <span className="text-white text-[10px] font-semibold">{isScreenSharing ? 'Sharing screen' : 'Peer is sharing'}</span>
+                    </div>
+                  )}
                 </div>
               )}
               <div className="p-4 pt-2 flex items-center gap-3">
@@ -1779,6 +2048,18 @@ export default function ChatApp() {
                       : <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />}
                   </svg>
                 </button>
+                {callType === 'video' && callState === 'active' && (
+                  <button
+                    data-testid="screen-share-toggle"
+                    onClick={toggleScreenShare}
+                    title={isScreenSharing ? 'Stop sharing' : 'Share screen'}
+                    className={`w-8 h-8 rounded-full flex items-center justify-center transition ${isScreenSharing ? 'bg-blue-500 hover:bg-blue-600 text-white' : 'bg-gray-700 hover:bg-gray-600 text-white'}`}
+                  >
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                    </svg>
+                  </button>
+                )}
                 <button onClick={endCall} className="w-8 h-8 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center">
                   <svg className="w-4 h-4 rotate-[135deg]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
