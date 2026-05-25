@@ -60,3 +60,10 @@ server/build/
 # SSL / Dev certs
 # ============================
 certs/
+
+# ============================
+# Playwright MCP artifacts
+# ============================
+.playwright-mcp/
+test-results/
+playwright-report/
