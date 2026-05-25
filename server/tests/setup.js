@@ -14,6 +14,7 @@ import sequelize from '../config/database.js';
 import authRoutes from '../routes/authRoutes.js';
 import groupRoutes from '../routes/groupRoutes.js';
 import messageRoutes from '../routes/messageRoutes.js';
+import oauthRoutes from '../routes/oauthRoutes.js';
 import groupService from '../services/groupService.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'test-secret';
@@ -46,6 +47,28 @@ export function createTestApp() {
       const myGroups = await groupService.getUserGroups(socket.user.id);
       for (const g of myGroups) socket.join(`group_${g.id}`);
     } catch {}
+
+    // Scoped typing — mirrors the production handler in server.js so the
+    // typing.test.js suite exercises the real routing rules.
+    socket.on('typing', (payload = {}) => {
+      const body = {
+        userId: socket.user.id,
+        username: socket.user.username,
+        groupId: payload.groupId ?? null,
+        receiverId: payload.receiverId ?? null,
+      };
+      if (payload.groupId) socket.to(`group_${payload.groupId}`).emit('typing', body);
+      else if (payload.receiverId) socket.to(`user_${payload.receiverId}`).emit('typing', body);
+    });
+    socket.on('stop_typing', (payload = {}) => {
+      const body = {
+        userId: socket.user.id,
+        groupId: payload.groupId ?? null,
+        receiverId: payload.receiverId ?? null,
+      };
+      if (payload.groupId) socket.to(`group_${payload.groupId}`).emit('stop_typing', body);
+      else if (payload.receiverId) socket.to(`user_${payload.receiverId}`).emit('stop_typing', body);
+    });
 
     // Call signaling
     socket.on('call_request', ({ to, offer, callerName, callType }) => {
@@ -156,6 +179,7 @@ export function createTestApp() {
   app.use('/api/auth', authRoutes);
   app.use('/api/auth', groupRoutes);
   app.use('/api/auth', messageRoutes);
+  app.use('/api/auth/oauth', oauthRoutes);
 
   return { app, server, io, sequelize };
 }
